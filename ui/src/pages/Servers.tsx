@@ -127,6 +127,14 @@ function ServerRow({ server, status, total, snapshot, packs, profiles, open, onT
     const next = await dialog.prompt({ title: t.servers.renameTitle, label: t.packs.name, initial: server.name, confirm: t.common.save, maxLength: 120 });
     if (next && next !== server.name) await api.updateServer(server.id, { name: next }).catch(toastError);
   }
+  async function shortcut(place: "desktop" | "startMenu") {
+    try {
+      const name = await api.createShortcut(server.id, place, server.name);
+      toast(place === "desktop" ? t.servers.onDesktop(name) : t.servers.inStartMenu(name));
+    } catch (err) {
+      toastError(err);
+    }
+  }
   async function remove() {
     if (await dialog.confirm({ title: t.servers.removeConfirm(server.name), text: t.servers.removeText, confirm: t.common.remove, danger: true })) {
       await api.updateServer(server.id, { removed: true }).catch(toastError);
@@ -155,6 +163,8 @@ function ServerRow({ server, status, total, snapshot, packs, profiles, open, onT
           items={[
             { label: server.isPinned ? t.common.unpin : t.common.pin, icon: "pin", onSelect: () => void api.updateServer(server.id, { isPinned: !server.isPinned }).catch(toastError) },
             { label: t.common.rename, icon: "settings", onSelect: () => void rename() },
+            { label: t.servers.desktopShortcut, icon: "link", onSelect: () => void shortcut("desktop") },
+            { label: t.servers.startMenuShortcut, icon: "grid", onSelect: () => void shortcut("startMenu") },
             { label: t.common.remove, icon: "trash", danger: true, onSelect: () => void remove() },
           ]}
         />

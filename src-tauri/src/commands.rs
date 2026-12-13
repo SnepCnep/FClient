@@ -114,6 +114,8 @@ pub async fn login_discord(app: AppHandle, shared: State<'_, Shared>, bring_offl
         DiscordPoll::Done(result) => {
             engine::sign_in(&app, result.token, result.user, bring_offline.unwrap_or(false));
             engine::emit(&app);
+            // Back from the browser: FClient in front, over the tab that says so (and closes itself when it may).
+            show_window(&app);
             Ok(shared.lock().snapshot())
         }
         DiscordPoll::Pending => Err("The Discord sign-in didn't finish. Try again.".into()),
@@ -455,6 +457,64 @@ pub fn update_server(app: AppHandle, shared: State<Shared>, id: Uuid, patch: Ser
     drop(inner);
     engine::emit(&app);
     Ok(())
+}
+
+/// A Windows shortcut (`place`: "desktop" or "startMenu") that joins a saved server through FClient, with the server's
+/// logo as its icon when it has one; without `server_id`, one that joins the server played last, named `name`.
+/// Returns the shortcut's name.
+#[tauri::command]
+pub async fn create_shortcut(shared: State<'_, Shared>, server_id: Option<Uuid>, place: String, name: String) -> Result<String> {
+    use fclient_core::shortcuts::{self, Place};
+    let place = match place.as_str() {
+        "desktop" => Place::Desktop,
+        "startMenu" => Place::StartMenu,
+        _ => return Err("Unknown place for a shortcut.".into()),
+    };
+    let (title, arguments, description, icon) = match server_id {
+        Some(id) => {
+            let (server, data_dir) = {
+                let inner = shared.lock();
+                let server = inner.account().and_then(|a| a.server(id)).filter(|s| !s.removed).cloned();
+                (server.ok_or("That server isn't in your list.")?, inner.data_dir.clone())
+            };
+            let icon = server_icon(&shared.http, &data_dir, server.id, &server.address).await;
+            (server.name.clone(), shortcuts::join_arguments(&server.address), format!("Join {} with FClient", server.name), icon)
+        }
+        None => (name, shortcuts::JOIN_LAST.to_string(), "Join the server you played last with FClient".to_string(), None),
+    };
+    let exe = std::env::current_exe().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || -> std::io::Result<String> {
+        let folder = shortcuts::folder(place)?;
+        let path = shortcuts::free_path(&folder, &title, |existing| shortcuts::is_same(existing, &exe, &arguments));
+        shortcuts::create(&path, &exe, &arguments, &description, icon.as_deref())?;
+        Ok(path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(title))
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| format!("Couldn't make the shortcut: {e}"))
+}
+
+/// The server's logo from its Cfx.re listing as an .ico in FClient's data folder (None for servers without a listing
+/// or logo, or a logo that isn't a small PNG or WebP: the shortcut then shows FClient's icon).
+async fn server_icon(http: &fclient_core::reqwest::Client, data_dir: &Path, id: Uuid, address: &str) -> Option<PathBuf> {
+    const MAX_BYTES: usize = 512 * 1024;
+    fclient_core::address::join_code_of(address)?;
+    // Only ever an address on Cfx.re's image host: cfx::status keeps no other.
+    let url = cfx::status(http, address).await.icon_url?;
+    let mut response = http.get(&url).send().await.ok()?.error_for_status().ok()?;
+    let mut image = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if image.len() + chunk.len() > MAX_BYTES {
+            return None;
+        }
+        image.extend_from_slice(&chunk);
+    }
+    let ico = fclient_core::shortcuts::icon_from_image(&image)?;
+    let dir = data_dir.join("shortcut-icons");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{id}.ico"));
+    std::fs::write(&path, ico).ok()?;
+    Some(path)
 }
 
 /// Says which client a server is for (FClient learns it by itself when you join from FiveM's own list).

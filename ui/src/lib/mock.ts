@@ -506,6 +506,10 @@ const commands: Record<string, (args: Record<string, any>) => unknown> = {
     emit();
     return added.id;
   },
+  create_shortcut({ serverId, name }) {
+    if (serverId) findServer(serverId);
+    return name;
+  },
   update_server({ id, patch }) {
     needSignIn();
     const target = findServer(id);

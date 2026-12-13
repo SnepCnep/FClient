@@ -75,6 +75,8 @@ export const api = {
 
   addServer: (address: string, name?: string, edition?: Edition) => call<string>("add_server", { address, name: name ?? null, edition: edition ?? null }),
   updateServer: (id: string, patch: { name?: string; isPinned?: boolean; removed?: boolean }) => call<void>("update_server", { id, patch }),
+  /** A Windows shortcut that joins the server (or, without one, the server played last). Returns its name. */
+  createShortcut: (serverId: string | null, place: "desktop" | "startMenu", name: string) => call<string>("create_shortcut", { serverId, place, name }),
   setServerEdition: (id: string, edition: Edition) => call<void>("set_server_edition", { id, edition }),
   setSettings: (settings: SyncedSettings, local: LocalSettings) => call<void>("set_settings", { settings, local }),
   searchFolders: () => call<Snapshot>("search_folders"),

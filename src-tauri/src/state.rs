@@ -340,6 +340,18 @@ impl Inner {
         }
     }
 
+    /// The saved server played most recently: what the "join last server" shortcut joins.
+    pub fn last_played_server(&self) -> Option<Uuid> {
+        let account = self.account()?;
+        let view = account.playtime_view(Local::now().date_naive());
+        view.totals
+            .iter()
+            .filter_map(|t| Some((t.server_id?, t.last_played_at?)))
+            .filter(|(id, _)| account.servers.iter().any(|s| s.id == *id && !s.removed))
+            .max_by_key(|(_, at)| *at)
+            .map(|(id, _)| id)
+    }
+
     /// Pinned servers first, then the most recently played: what the tray offers to join (6 at most).
     pub fn quick_join(&self) -> Vec<(Uuid, String)> {
         let Some(account) = self.account() else { return vec![] };

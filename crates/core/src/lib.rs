@@ -20,6 +20,7 @@ pub mod playtime;
 pub mod profiles;
 pub mod protocol;
 pub mod settings;
+pub mod shortcuts;
 pub mod store;
 pub mod sync;
 pub mod update;
