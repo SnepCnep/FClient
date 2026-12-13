@@ -78,6 +78,7 @@ cd ui && bun run typecheck
 | `src-tauri` | The desktop app: window, tray, commands for the interface, the background loop that watches FiveM. |
 | `ui` | The interface (React and TypeScript, built with Vite). `src/lib/backend.ts` lists every command the app offers. |
 | `docs` | The sync protocol, the graphics pack format and the design language. |
+| `graphics-pack` | The builder for FClient's own graphics packs: recipes that change your own exported game files (see its README). Rockstar's files are never in this repository. |
 
 The backend (API and website) is not in this repository. The client talks to it only through the protocol in [docs/sync-protocol.md](docs/sync-protocol.md). The backend checks everything a client sends, so a modified client can't do more than the real one.
 

@@ -1,0 +1,15 @@
+{
+  "name": "FClient Golden",
+  "version": "1.0",
+  "author": "SnepCnep",
+  "description": "Warm golden hours, deep blue nights and bright city lights. The cinematic one.",
+  "plan": [
+    "Sunrise and sunset warmer and longer-looking: more orange in the sun and sky",
+    "Daytime a touch warmer and softer, with richer shadows",
+    "Nights deeper and bluer, while street lights, neon and headlights get brighter, so cities glow",
+    "Soft bloom on bright lights, but no washed-out sky",
+    "Car headlights reach further and are whiter"
+  ],
+  "visualsettings": [],
+  "timecycle": []
+}

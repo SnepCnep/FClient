@@ -1,0 +1,15 @@
+{
+  "name": "FClient Vivid",
+  "version": "1.0",
+  "author": "SnepCnep",
+  "description": "Punchy colour and clear contrast that still looks good after stream compression.",
+  "plan": [
+    "More saturation and contrast in daylight, without pushing skin and asphalt orange",
+    "Brighter nights than vanilla, so viewers can see what is happening",
+    "Less haze and grey fog, which stream compression turns to mush",
+    "Lens flare and lens dirt off, bloom low",
+    "Brighter, whiter headlights"
+  ],
+  "visualsettings": [],
+  "timecycle": []
+}
