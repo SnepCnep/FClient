@@ -42,9 +42,12 @@ pub fn get_state(shared: State<Shared>) -> Snapshot {
     shared.lock().snapshot()
 }
 
-/// The UI reports whether the window is visible (it polls friends only then).
+/// The UI reports whether the window is visible (it polls friends only then). Only the main window counts.
 #[tauri::command]
-pub fn set_window_visible(app: AppHandle, shared: State<Shared>, visible: bool) {
+pub fn set_window_visible(app: AppHandle, window: tauri::WebviewWindow, shared: State<Shared>, visible: bool) {
+    if window.label() != "main" {
+        return;
+    }
     let mut inner = shared.lock();
     if visible && !inner.window_visible {
         inner.scheduler.trigger(Reason::Open, Instant::now());
@@ -563,10 +566,11 @@ pub fn set_settings(app: AppHandle, shared: State<Shared>, settings: SyncedSetti
     }
     // Using FClient with or without an account isn't a setting the settings page changes.
     let offline = inner.local.offline;
-    inner.local = LocalSettings { offline, ..local };
+    inner.local = LocalSettings { offline, overlay: local.overlay.clone().sanitized(), ..local };
     inner.save_local();
     let start_with_windows = inner.local.start_with_windows;
     drop(inner);
+    crate::overlay::apply(&app);
     if folder_changed {
         engine::redetect(&app);
     }
@@ -772,6 +776,62 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// What the overlay's windows show besides the snapshot (they also get it as the "overlay" event).
+#[tauri::command]
+pub fn overlay_view(shared: State<Shared>) -> crate::overlay::View {
+    crate::overlay::view(&shared.lock())
+}
+
+/// An overlay window's content size (logical pixels): the window gets that size, and shows if it should.
+#[tauri::command]
+pub async fn overlay_fit(app: AppHandle, window: tauri::WebviewWindow, width: f64, height: f64) {
+    crate::overlay::fit(&app, window.label(), width, height);
+}
+
+/// Closes the overlay's panel and gives focus back to the game (Esc, the close button, after Join).
+#[tauri::command]
+pub async fn overlay_close_panel(app: AppHandle) {
+    crate::overlay::close_panel(&app, true);
+}
+
+/// The panel's "Open FClient".
+#[tauri::command]
+pub async fn overlay_open_app(app: AppHandle) {
+    crate::overlay::close_panel(&app, false);
+    show_window(&app);
+}
+
+/// Shows the widget so it can be dragged into place (the settings' and the panel's "Move widget").
+#[tauri::command]
+pub async fn overlay_move_widget(app: AppHandle) {
+    crate::overlay::close_panel(&app, false);
+    crate::overlay::move_widget(&app);
+}
+
+/// The widget's "Done": remembers where it is.
+#[tauri::command]
+pub async fn overlay_move_done(app: AppHandle) {
+    crate::overlay::move_done(&app);
+}
+
+#[tauri::command]
+pub async fn overlay_reset_positions(app: AppHandle) {
+    crate::overlay::reset_positions(&app);
+}
+
+/// A test notification from the settings, in the language the window shows.
+#[tauri::command]
+pub async fn overlay_test_toast(app: AppHandle, title: String, body: String) {
+    let cut = |text: String, max: usize| text.chars().take(max).collect::<String>();
+    crate::overlay::test_toast(&app, cut(title, 120), cut(body, 300));
+}
+
+/// A notification over the game was clicked away.
+#[tauri::command]
+pub async fn overlay_dismiss_toast(app: AppHandle) {
+    crate::overlay::dismiss_toast(&app);
 }
 
 /// Quits the app (tray "Quit" and the UI's menu).

@@ -15,6 +15,7 @@ pub mod fivem;
 pub mod loopback;
 pub mod maintenance;
 pub mod mods;
+pub mod overlay;
 pub mod packs;
 pub mod playtime;
 pub mod profiles;

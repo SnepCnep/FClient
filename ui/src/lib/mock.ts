@@ -14,6 +14,7 @@ import type {
   Friend,
   FriendList,
   ModPolicy,
+  OverlayView,
   ModItem,
   ModsState,
   Pack,
@@ -200,11 +201,22 @@ const state: Snapshot = {
   friends,
   announcement: { id: "a-1", text: "FClient 2.0 is here: a new look, FiveM Enhanced support and graphics packs.", link: "https://fclient.snepcnep.nl/changelog", linkText: "What's new", tone: "release" },
   settings,
-  local: { closeToTray: true, startWithWindows: false, fivemFolder: null, enhancedFolder: null, restartOnJoin: true, serverPacks: { [nightshift.id]: "pack-natural", [drift.id]: "none" }, serverProfiles: {}, gtaFolder: null, gtaEnhancedFolder: null, reconnect: "crash", notifyDisconnect: true, discordStatus: true },
+  local: { closeToTray: true, startWithWindows: false, fivemFolder: null, enhancedFolder: null, restartOnJoin: true, serverPacks: { [nightshift.id]: "pack-natural", [drift.id]: "none" }, serverProfiles: {}, gtaFolder: null, gtaEnhancedFolder: null, reconnect: "crash", notifyDisconnect: true, discordStatus: true, overlay: { enabled: true, hotkey: "Ctrl+Shift+F", panelServer: true, panelFriends: true, panelRequests: true, panelPosition: null, widget: true, widgetFriends: "online", widgetServer: true, widgetSession: true, widgetClock: false, widgetOnlyInGame: true, widgetPosition: null, opacity: 0.9, scale: 1, toasts: true, toastCorner: "top-right", toastSeconds: 6 } },
   update: scene === "update" ? { version: "2.0.0-beta.2", url: "https://github.com/SnepCnep/FClient/releases/tag/v2.0.0-beta.2" } : null,
   reconnect: scene === "rejoin" ? { serverId: nightshift.id, serverName: nightshift.name, at: new Date(now().getTime() + 10_000).toISOString(), kind: "crash", detail: "GTA5.exe stopped working" } : null,
   queue: [],
+  overlay: { hotkeyOk: scene !== "hotkey" },
 };
+
+// The overlay's windows in a browser: index.html?scene=playing#overlay=panel (or widget, toast).
+const overlayView: OverlayView = {
+  inGame: true,
+  moving: false,
+  toast: { id: 1, title: "Mila joined your server", body: "Nightshift RP", seconds: 30 },
+  panelSeq: 1,
+};
+const overlayListeners = new Set<(v: OverlayView) => void>();
+const emitOverlay = () => overlayListeners.forEach((l) => l(clone(overlayView)));
 
 function preview(from: string, to: string, accent: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><circle cx="470" cy="110" r="54" fill="${accent}" opacity=".85"/><path d="M0 290 L160 200 L300 260 L430 170 L640 280 V360 H0Z" fill="#000" opacity=".35"/></svg>`;
@@ -548,6 +560,36 @@ const commands: Record<string, (args: Record<string, any>) => unknown> = {
     emit();
   },
 
+  overlay_view: () => clone(overlayView),
+  overlay_fit() {
+    return undefined;
+  },
+  overlay_close_panel() {
+    return undefined;
+  },
+  overlay_open_app() {
+    return undefined;
+  },
+  overlay_move_widget() {
+    overlayView.moving = true;
+    emitOverlay();
+  },
+  overlay_move_done() {
+    overlayView.moving = false;
+    emitOverlay();
+  },
+  overlay_reset_positions() {
+    return undefined;
+  },
+  overlay_test_toast({ title, body }) {
+    overlayView.toast = { id: (overlayView.toast?.id ?? 0) + 1, title: String(title), body: String(body), seconds: state.local.overlay.toastSeconds };
+    emitOverlay();
+  },
+  overlay_dismiss_toast() {
+    overlayView.toast = null;
+    emitOverlay();
+  },
+
   async friend_request({ query }) {
     await wait(400);
     const name = String(query).trim();
@@ -792,7 +834,11 @@ export const bridge: Bridge = {
     listeners.add(listener);
     return () => listeners.delete(listener);
   },
-  window: { minimize: async () => undefined, toggleMaximize: async () => undefined, close: async () => undefined },
+  async onOverlay(listener) {
+    overlayListeners.add(listener);
+    return () => overlayListeners.delete(listener);
+  },
+  window: { minimize: async () => undefined, toggleMaximize: async () => undefined, close: async () => undefined, startDragging: async () => undefined },
   async pickPath({ directory }) {
     return window.prompt(directory ? "Folder (mock)" : "File (mock)", directory ? "C:\\Games\\FiveM" : "C:\\Downloads\\Sunny Streets.zip");
   },

@@ -116,6 +116,59 @@ export interface LocalSettings {
   reconnect: ReconnectMode;
   notifyDisconnect: boolean;
   discordStatus: boolean;
+  overlay: OverlaySettings;
+}
+
+/** Where a window was dragged to (screen pixels). */
+export interface ScreenPosition {
+  x: number;
+  y: number;
+}
+
+export type ToastCorner = "top-right" | "top-left" | "bottom-right" | "bottom-left";
+
+/** The in-game overlay (this PC only). */
+export interface OverlaySettings {
+  enabled: boolean;
+  /** Opens the panel over the game, e.g. "Ctrl+Shift+F". */
+  hotkey: string;
+  panelServer: boolean;
+  panelFriends: boolean;
+  panelRequests: boolean;
+  panelPosition: ScreenPosition | null;
+  widget: boolean;
+  /** "server": friends on your server; "online": every friend online. */
+  widgetFriends: "server" | "online";
+  widgetServer: boolean;
+  widgetSession: boolean;
+  widgetClock: boolean;
+  widgetOnlyInGame: boolean;
+  widgetPosition: ScreenPosition | null;
+  /** 0.4–1. */
+  opacity: number;
+  /** 0.8–1.4. */
+  scale: number;
+  toasts: boolean;
+  toastCorner: ToastCorner;
+  toastSeconds: number;
+}
+
+/** A notification over the game. */
+export interface OverlayToast {
+  id: number;
+  title: string;
+  body: string;
+  seconds: number;
+}
+
+/** What the overlay's windows show besides the snapshot. */
+export interface OverlayView {
+  inGame: boolean;
+  /** The widget is being dragged into place. */
+  moving: boolean;
+  toast: OverlayToast | null;
+  /** Goes up every time the panel opens. */
+  panelSeq: number;
 }
 
 export type ReconnectMode = "off" | "crash" | "both";
@@ -157,6 +210,8 @@ export interface Snapshot {
   reconnect: Rejoin | null;
   /** Full servers watched for a free slot. */
   queue: QueueWatch[];
+  /** The in-game overlay: whether Windows took its shortcut. */
+  overlay: { hotkeyOk: boolean };
   /** A newer FClient, with its release page. */
   update: { version: string; url: string } | null;
 }

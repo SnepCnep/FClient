@@ -14,7 +14,6 @@ use fclient_core::settings::SyncedSettings;
 use fclient_core::store;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
 
 const TICK: Duration = Duration::from_secs(5);
 const CHECKPOINT: Duration = Duration::from_secs(30);
@@ -129,7 +128,8 @@ async fn tick(app: &AppHandle) {
         if inner.syncing || inner.quitting || inner.session.is_none() {
             None
         } else {
-            inner.scheduler.next(inner.window_visible).filter(|(at, _)| *at <= Instant::now()).map(|(_, r)| r)
+            // The overlay's open panel shows friends too: they're polled as if the window showed.
+            inner.scheduler.next(inner.window_visible || crate::overlay::panel_open(&inner)).filter(|(at, _)| *at <= Instant::now()).map(|(_, r)| r)
         }
     };
     if let Some(reason) = due {
@@ -210,7 +210,7 @@ async fn watch_drops(app: &AppHandle) -> bool {
         }
     };
     if let Some((title, body)) = notification {
-        let _ = app.notification().builder().title(title).body(body).show();
+        crate::overlay::notify(app, title, body);
     }
     true
 }
@@ -261,7 +261,7 @@ async fn rejoin_when_due(app: &AppHandle) -> bool {
     };
     let Some(rejoin) = due else { return false };
     if let Err(message) = crate::commands::join_server(app, rejoin.server_id, false).await {
-        let _ = app.notification().builder().title(format!("Couldn't rejoin {}", rejoin.server_name)).body(message).show();
+        crate::overlay::notify(app, format!("Couldn't rejoin {}", rejoin.server_name), message);
     }
     true
 }
@@ -297,7 +297,7 @@ async fn check_queue(app: &AppHandle) -> bool {
             inner.statuses.insert(address, (Instant::now(), status));
         }
         if let Some((title, body)) = notification {
-            let _ = app.notification().builder().title(title).body(body).show();
+            crate::overlay::notify(app, title, body);
         }
     }
     changed
@@ -370,7 +370,7 @@ pub async fn sync(app: &AppHandle, reason: Reason) {
         } else {
             inner.presence()
         };
-        let wants_friends = inner.window_visible || inner.synced_settings().wants_friend_updates();
+        let wants_friends = inner.window_visible || inner.synced_settings().wants_friend_updates() || crate::overlay::wants_friends(&inner);
         let Some(session) = &inner.session else { return };
         let payload = session.account.payload();
         let request = SyncRequest {
@@ -442,7 +442,7 @@ pub async fn sync(app: &AppHandle, reason: Reason) {
         }
     }
     for (title, body) in notifications {
-        let _ = app.notification().builder().title(title).body(body).show();
+        crate::overlay::notify(app, title, body);
     }
     emit(app);
 }

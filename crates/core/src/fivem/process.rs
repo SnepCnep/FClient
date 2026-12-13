@@ -42,12 +42,55 @@ pub fn is_fivem_path(path: &std::path::Path) -> bool {
     path.parent().is_some_and(|dir| dir.components().any(|c| is_fivem(&c.as_os_str().to_string_lossy())))
 }
 
+/// FiveM's game, from its exe's full path (Enhanced's exe name is also plain GTA V's: only FiveM's copy counts).
+pub fn is_game_exe(path: &std::path::Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    is_game(&name) && (!is_enhanced_game(&name) || is_fivem_path(path))
+}
+
+/// Whether the window in front belongs to FiveM's game, for the in-game overlay. Only the foreground window's
+/// process is looked at (Windows says its exe), and only when another process comes to the front; nothing in the game
+/// is touched.
+#[derive(Debug, Default)]
+pub struct Foreground {
+    pid: u32,
+    game: bool,
+}
+
+impl Foreground {
+    /// `also`: one more exe name that counts as the game (debug builds use it to try the overlay without FiveM).
+    pub fn game_in_front(&mut self, also: Option<&str>) -> bool {
+        let Some(pid) = imp::foreground_pid() else {
+            self.pid = 0;
+            return false;
+        };
+        if pid != self.pid {
+            self.pid = pid;
+            self.game = imp::exe_path(pid).is_some_and(|exe| {
+                is_game_exe(&exe) || also.is_some_and(|name| exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            });
+        }
+        self.game
+    }
+}
+
+/// The window in front (to give focus back to it after the overlay's panel closes); 0 when there's none.
+pub fn foreground_window() -> isize {
+    imp::foreground_window()
+}
+
+/// Gives focus back to a window that had it (the game, after the overlay's panel closes).
+pub fn bring_to_front(window: isize) {
+    imp::bring_to_front(window)
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
     use std::os::windows::ffi::OsStringExt;
     use std::time::{Duration, UNIX_EPOCH};
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HWND, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
@@ -145,6 +188,31 @@ mod imp {
             }
         }
     }
+
+    pub fn foreground_window() -> isize {
+        // SAFETY: no arguments; returns null when no window is in front.
+        unsafe { GetForegroundWindow() as isize }
+    }
+
+    pub fn foreground_pid() -> Option<u32> {
+        // SAFETY: the window handle comes from Windows (null is checked); the call only writes the process id.
+        unsafe {
+            let window = GetForegroundWindow();
+            if window.is_null() {
+                return None;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(window, &mut pid);
+            (pid != 0).then_some(pid)
+        }
+    }
+
+    pub fn bring_to_front(window: isize) {
+        if window != 0 {
+            // SAFETY: a window handle from GetForegroundWindow; Windows ignores one that no longer exists.
+            unsafe { SetForegroundWindow(window as HWND) };
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -154,6 +222,16 @@ mod imp {
         FiveMState::default()
     }
     pub fn close_all() {}
+    pub fn foreground_window() -> isize {
+        0
+    }
+    pub fn foreground_pid() -> Option<u32> {
+        None
+    }
+    pub fn bring_to_front(_window: isize) {}
+    pub fn exe_path(_pid: u32) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// What FiveM is doing right now (a process-list snapshot; cheap enough to call every few seconds).
@@ -179,6 +257,17 @@ mod tests {
         assert!(is_fivem_path(std::path::Path::new(r"C:\Users\a\AppData\Local\FiveM for GTAV Enhanced\gamecache\gamecache_gen9\1158_16\GTA5_Enhanced.exe")));
         assert!(!is_fivem_path(std::path::Path::new(r"D:\Games\Epic Games\GTAVEnhanced\GTA5_Enhanced.exe")));
         assert!(!is_fivem("Five"));
+        assert!(is_game_exe(std::path::Path::new(r"C:\Users\a\AppData\Local\FiveM\FiveM.app\data\cache\subprocess\FiveM_b3258_GTAProcess.exe")));
+        assert!(is_game_exe(std::path::Path::new(r"C:\Users\a\AppData\Local\FiveM for GTAV Enhanced\gamecache\GTA5_Enhanced.exe")));
+        assert!(!is_game_exe(std::path::Path::new(r"D:\Games\GTAVEnhanced\GTA5_Enhanced.exe")));
+        assert!(!is_game_exe(std::path::Path::new(r"C:\Users\a\AppData\Local\FiveM\FiveM.exe")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_test_runner_is_not_the_game() {
+        // Whatever is in front while tests run, it isn't FiveM's game (and an unknown extra name changes nothing).
+        assert!(!Foreground::default().game_in_front(Some("no-such-game.exe")));
     }
 
     #[cfg(windows)]

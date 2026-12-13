@@ -6,15 +6,17 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Bridge } from "./backend";
-import type { Snapshot } from "./types";
+import type { OverlayView, Snapshot } from "./types";
 
 export const bridge: Bridge = {
   invoke: (command, args) => invoke(command, args),
   onState: (listener) => listen<Snapshot>("state", (event) => listener(event.payload)),
+  onOverlay: (listener) => listen<OverlayView>("overlay", (event) => listener(event.payload)),
   window: {
     minimize: () => getCurrentWindow().minimize(),
     toggleMaximize: () => getCurrentWindow().toggleMaximize(),
     close: () => getCurrentWindow().close(),
+    startDragging: () => getCurrentWindow().startDragging(),
   },
   async pickPath({ directory, extensions, title }) {
     const picked = await open({

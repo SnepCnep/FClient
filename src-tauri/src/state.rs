@@ -102,6 +102,7 @@ impl Shared {
                 quitting: false,
                 update: None,
                 next_update_check: Instant::now(),
+                overlay: Default::default(),
             }),
             api: Api::new(&api_url(), VERSION),
             http: fclient_core::cfx::client(),
@@ -165,6 +166,8 @@ pub struct Inner {
     /// A newer FClient on GitHub, if one was found.
     pub update: Option<fclient_core::update::Update>,
     pub next_update_check: Instant,
+    /// The in-game overlay's windows, shortcut and notifications.
+    pub overlay: crate::overlay::Runtime,
 }
 
 impl Inner {
@@ -337,6 +340,7 @@ impl Inner {
             reconnect: self.reconnect.clone(),
             queue: self.queue.clone(),
             update: self.update.clone(),
+            overlay: OverlayStatus { hotkey_ok: self.overlay.hotkey_ok },
         }
     }
 
@@ -433,6 +437,14 @@ pub struct Snapshot {
     pub queue: Vec<QueueWatch>,
     /// A newer FClient (shown with a link to its release page).
     pub update: Option<fclient_core::update::Update>,
+    pub overlay: OverlayStatus,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayStatus {
+    /// Windows took the overlay's shortcut (another app can already own the same keys).
+    pub hotkey_ok: bool,
 }
 
 #[derive(Clone, Serialize)]

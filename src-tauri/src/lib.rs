@@ -10,6 +10,7 @@ mod cmd_tools;
 mod commands;
 mod discord;
 mod engine;
+mod overlay;
 mod secrets;
 mod state;
 mod tray;
@@ -75,9 +76,21 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--background"])))
+        // The overlay's shortcut: a Windows hotkey (RegisterHotKey), not a keyboard hook.
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        overlay::shortcut_pressed(app);
+                    }
+                })
+                .build(),
+        )
         .setup(|app| {
             app.manage(Shared::new(fclient_core::store::data_dir()));
             sync_start_with_windows(app.handle());
+            overlay::apply(app.handle());
+            overlay::start(app.handle().clone());
             engine::restore(app.handle());
             tray::create(app.handle())?;
             engine::start(app.handle().clone());
@@ -89,9 +102,24 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::Destroyed = event {
-                let shared = window.app_handle().state::<Shared>();
-                shared.lock().window_visible = false;
+            let app = window.app_handle();
+            match (window.label(), event) {
+                ("main", WindowEvent::Destroyed) => {
+                    let close_to_tray = {
+                        let shared = app.state::<Shared>();
+                        let mut inner = shared.lock();
+                        inner.window_visible = false;
+                        inner.local.close_to_tray
+                    };
+                    // Quit now when that's the setting, also while the overlay's windows are still open.
+                    if !close_to_tray {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move { engine::quit(&app).await });
+                    }
+                }
+                (overlay::PANEL, WindowEvent::Focused(false)) => overlay::panel_blurred(app),
+                (label, WindowEvent::Destroyed) => overlay::destroyed(app, label),
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -132,6 +160,15 @@ pub fn run() {
             commands::set_server_pack,
             commands::pack_preview,
             commands::quit,
+            commands::overlay_view,
+            commands::overlay_fit,
+            commands::overlay_close_panel,
+            commands::overlay_open_app,
+            commands::overlay_move_widget,
+            commands::overlay_move_done,
+            commands::overlay_reset_positions,
+            commands::overlay_test_toast,
+            commands::overlay_dismiss_toast,
             cmd_browse::browse_servers,
             cmd_tools::tools_cache,
             cmd_tools::tools_clean,
