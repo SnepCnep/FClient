@@ -1,0 +1,403 @@
+//! Everything the running app knows, behind one lock, plus the snapshot the UI renders from.
+
+use chrono::{DateTime, Local, Utc};
+use fclient_core::account::{AccountData, PlaytimeView};
+use fclient_core::api::Api;
+use fclient_core::cfx::ServerStatus;
+use fclient_core::fivem::history::HistoryWatcher;
+use fclient_core::fivem::process::FiveMState;
+use fclient_core::fivem::disconnect::{self, DisconnectKind};
+use fclient_core::fivem::gta::Games;
+use fclient_core::fivem::{Edition, Installs};
+use fclient_core::playtime::{Event, Tracker};
+use fclient_core::protocol::{Announcement, FriendList, Me, Presence, PresenceState, Reason, ServerDoc, Timing};
+use fclient_core::settings::{LocalSettings, SyncedSettings};
+use fclient_core::store;
+use fclient_core::sync::Scheduler;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
+use uuid::Uuid;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The official backend. Forks and self-hosters build with `FCLIENT_API_URL=https://… cargo tauri build`.
+pub fn api_url() -> String {
+    if cfg!(debug_assertions) {
+        if let Ok(url) = std::env::var("FCLIENT_API_URL") {
+            return url;
+        }
+    }
+    option_env!("FCLIENT_API_URL").unwrap_or("https://fclient.snepcnep.nl").to_string()
+}
+
+pub struct Shared {
+    inner: Mutex<Inner>,
+    pub api: Api,
+    pub http: fclient_core::reqwest::Client,
+    /// Your Discord status (a thread that talks to the Discord app on this PC, if it runs).
+    pub discord: crate::discord::Presence,
+}
+
+impl Shared {
+    pub fn new(data_dir: PathBuf) -> Self {
+        let local: LocalSettings = store::load(&data_dir.join("settings.json"));
+        let installs = Installs::detect(local.fivem_folder.as_deref(), local.enhanced_folder.as_deref());
+        let games = Games::detect(local.gta_folder.as_deref(), local.gta_enhanced_folder.as_deref(), &installs);
+        Self {
+            inner: Mutex::new(Inner {
+                data_dir,
+                local,
+                session: None,
+                tracker: Tracker::default(),
+                watcher: None,
+                fivem: FiveMState::default(),
+                installs,
+                games,
+                drops: disconnect::Watcher::default(),
+                rejoins: disconnect::Attempts::default(),
+                reconnect: None,
+                was_game: false,
+                session_edition: None,
+                session_server: None,
+                queue: Vec::new(),
+                tray_servers: Vec::new(),
+                game_edition: None,
+                watched: None,
+                scheduler: Scheduler::new(Timing::default()),
+                window_visible: false,
+                syncing: false,
+                sync_error: None,
+                notice: None,
+                statuses: HashMap::new(),
+                last_checkpoint: Instant::now(),
+                quitting: false,
+            }),
+            api: Api::new(&api_url(), VERSION),
+            http: fclient_core::cfx::client(),
+            discord: crate::discord::Presence::start(None),
+        }
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// A signed-in account.
+pub struct Session {
+    pub token: String,
+    pub account: AccountData,
+}
+
+pub struct Inner {
+    pub data_dir: PathBuf,
+    pub local: LocalSettings,
+    pub session: Option<Session>,
+    pub tracker: Tracker,
+    pub watcher: Option<HistoryWatcher>,
+    pub fivem: FiveMState,
+    pub installs: Installs,
+    /// Where GTA V and GTA V Enhanced themselves are.
+    pub games: Games,
+    /// Drops out of a server (crash, kick, ban, lost connection), from FiveM's log and crash dumps.
+    pub drops: disconnect::Watcher,
+    /// Automatic rejoins lately (at most 3 in 10 minutes).
+    pub rejoins: disconnect::Attempts,
+    /// A rejoin counting down.
+    pub reconnect: Option<Rejoin>,
+    /// The game ran at the last look.
+    pub was_game: bool,
+    /// The client and server of the last game session (kept after the game stops, for a crash).
+    pub session_edition: Option<Edition>,
+    pub session_server: Option<Uuid>,
+    /// Full servers watched for a free slot.
+    pub queue: Vec<QueueWatch>,
+    /// The servers the tray's join menu shows now (rebuilt when this changes).
+    pub tray_servers: Vec<(Uuid, String)>,
+    /// Which client the running game is (None while it isn't running).
+    pub game_edition: Option<Edition>,
+    /// Whose join history `watcher` reads (Legacy and Enhanced each keep their own).
+    pub watched: Option<Edition>,
+    pub scheduler: Scheduler,
+    pub window_visible: bool,
+    pub syncing: bool,
+    /// Why the last sync failed, shown as a small hint.
+    pub sync_error: Option<SyncProblem>,
+    /// Something the user must see (signed out because the session expired, update needed).
+    pub notice: Option<String>,
+    pub statuses: HashMap<String, (Instant, ServerStatus)>,
+    pub last_checkpoint: Instant,
+    pub quitting: bool,
+}
+
+impl Inner {
+    pub fn account(&self) -> Option<&AccountData> {
+        self.session.as_ref().map(|s| &s.account)
+    }
+
+    pub fn account_mut(&mut self) -> Option<&mut AccountData> {
+        self.session.as_mut().map(|s| &mut s.account)
+    }
+
+    pub fn synced_settings(&self) -> SyncedSettings {
+        self.account().map(|a| SyncedSettings::from_map(&a.settings)).unwrap_or_default()
+    }
+
+    pub fn account_path(data_dir: &Path, user_id: &str) -> PathBuf {
+        let safe: String = user_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        data_dir.join("accounts").join(format!("{safe}.json"))
+    }
+
+    /// Writes the account (data + outbox) to disk.
+    pub fn save_account(&self) {
+        let Some(session) = &self.session else { return };
+        let Some(me) = &session.account.me else { return };
+        if let Err(err) = store::save(&Self::account_path(&self.data_dir, &me.id), &session.account) {
+            log::error!("saving the account failed: {err}");
+        }
+    }
+
+    pub fn save_local(&self) {
+        if let Err(err) = store::save(&self.data_dir.join("settings.json"), &self.local) {
+            log::error!("saving settings failed: {err}");
+        }
+    }
+
+    /// Handles what the playtime tracker reported. Returns true when the backend should hear about it.
+    pub fn apply_tracker_events(&mut self, events: Vec<Event>) -> bool {
+        let mut tell = false;
+        for event in events {
+            match event {
+                Event::Finished(session) => {
+                    if let Some(account) = self.account_mut() {
+                        account.finish_session(session);
+                    }
+                    tell = true;
+                }
+                Event::Started { .. } | Event::ServerKnown { .. } => tell = true,
+                Event::Discarded => {
+                    if let Some(account) = self.account_mut() {
+                        account.checkpoint(None);
+                    }
+                    tell = true;
+                }
+            }
+        }
+        if tell {
+            let open = self.tracker.current().cloned();
+            if let Some(account) = self.account_mut() {
+                account.checkpoint(open);
+            }
+            self.save_account();
+            self.scheduler.trigger(Reason::Game, Instant::now());
+        }
+        tell
+    }
+
+    /// What friends see: appear offline, playing (with the server only if shared), or online.
+    pub fn presence(&self) -> Presence {
+        let settings = self.synced_settings();
+        if settings.appear_offline {
+            return Presence { state: PresenceState::Offline, server: None };
+        }
+        if self.fivem.game {
+            let server_id = self.tracker.current().and_then(|s| s.server_id);
+            let server = self.account().and_then(|a| a.presence_server(server_id));
+            return Presence { state: PresenceState::Playing, server };
+        }
+        Presence { state: PresenceState::Online, server: None }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let account = self.account();
+        let current = self.tracker.current();
+        let playing = current.map(|s| Playing {
+            server_id: s.server_id,
+            server_name: s.server_id.and_then(|id| account?.server(id)).map(|srv| srv.name.clone()),
+            started_at: s.started_at,
+        });
+        let pending = account.map(|a| a.outbox.sessions.len() + a.outbox.servers.len() + usize::from(a.outbox.settings.is_some())).unwrap_or(0);
+        let state = if self.syncing {
+            "syncing"
+        } else if let Some(problem) = &self.sync_error {
+            if problem.temporary {
+                "offline"
+            } else {
+                "paused"
+            }
+        } else if pending > 0 {
+            "pending"
+        } else {
+            "synced"
+        };
+        Snapshot {
+            version: VERSION,
+            api_url: api_url().trim_end_matches('/').to_string(),
+            signed_in: self.session.is_some(),
+            me: account.and_then(|a| a.me.clone()),
+            sync: SyncInfo { state, message: self.sync_error.as_ref().map(|p| p.message.clone()), pending },
+            notice: self.notice.clone(),
+            fivem: FiveMInfo {
+                installed: self.installs.any(),
+                legacy: self.installs.legacy.as_ref().map(|i| i.folder.display().to_string()),
+                enhanced: self.installs.enhanced.as_ref().map(|i| i.folder.display().to_string()),
+                running: self.fivem.running,
+                game: self.fivem.game,
+                edition: self.game_edition,
+                games: self.games.clone(),
+            },
+            playing,
+            servers: account.map(|a| a.servers.iter().filter(|s| !s.removed).cloned().collect()).unwrap_or_default(),
+            playtime: account.map(|a| a.playtime_view(Local::now().date_naive())),
+            friends: account.map(|a| a.friends.clone()).unwrap_or_default(),
+            announcement: account.and_then(|a| a.announcement.clone()),
+            settings: self.synced_settings(),
+            local: self.local.clone(),
+            reconnect: self.reconnect.clone(),
+            queue: self.queue.clone(),
+        }
+    }
+
+    /// Pinned servers first, then the most recently played: what the tray offers to join (6 at most).
+    pub fn quick_join(&self) -> Vec<(Uuid, String)> {
+        let Some(account) = self.account() else { return vec![] };
+        let view = account.playtime_view(Local::now().date_naive());
+        let last = |id: Uuid| view.totals.iter().find(|t| t.server_id == Some(id)).and_then(|t| t.last_played_at);
+        let mut servers: Vec<&ServerDoc> = account.servers.iter().filter(|s| !s.removed).collect();
+        servers.sort_by_key(|s| (std::cmp::Reverse(s.is_pinned), std::cmp::Reverse(last(s.id)), s.name.to_lowercase()));
+        servers.into_iter().take(6).map(|s| (s.id, s.name.clone())).collect()
+    }
+
+
+    /// The saved server for an address, or a new one (added to the list when auto-add is on). `edition`: the client it
+    /// was joined from, when known (FiveM's history says it for auto-added servers), remembered on the server.
+    /// The saved server for `address`, added when needed. `name` is the server's name from FiveM's history, if known.
+    pub fn server_for_address(&mut self, address: &str, auto_added: bool, edition: Option<Edition>, name: Option<&str>) -> Option<Uuid> {
+        let name = name.map(str::trim).filter(|n| !n.is_empty());
+        let auto_add = self.synced_settings().auto_add_servers;
+        let account = self.account_mut()?;
+        if let Some(existing) = account.server_by_address(address).cloned() {
+            let mut server = existing.clone();
+            if !auto_added {
+                server.removed = false;
+            }
+            server.edition = edition.or(server.edition);
+            // Still named after its address: use the real name once FiveM's history has it.
+            if let Some(name) = name {
+                if server.name == fclient_core::address::default_name(&server.address) {
+                    server.name = name.to_string();
+                }
+            }
+            if server != existing {
+                account.put_server(server);
+                self.scheduler.trigger(Reason::Change, Instant::now());
+                self.save_account();
+            }
+            return Some(existing.id);
+        }
+        if auto_added && !auto_add {
+            return None;
+        }
+        let mut server = fclient_core::account::new_server(address, name, auto_added, Utc::now())?;
+        server.edition = edition;
+        let id = server.id;
+        account.put_server(server);
+        self.scheduler.trigger(Reason::Change, Instant::now());
+        self.save_account();
+        Some(id)
+    }
+
+    pub fn server(&self, id: Uuid) -> Option<ServerDoc> {
+        self.account()?.server(id).cloned()
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub version: &'static str,
+    pub api_url: String,
+    pub signed_in: bool,
+    pub me: Option<Me>,
+    pub sync: SyncInfo,
+    pub notice: Option<String>,
+    pub fivem: FiveMInfo,
+    pub playing: Option<Playing>,
+    pub servers: Vec<ServerDoc>,
+    pub playtime: Option<PlaytimeView>,
+    pub friends: FriendList,
+    pub announcement: Option<Announcement>,
+    pub settings: SyncedSettings,
+    pub local: LocalSettings,
+    /// A rejoin counting down (after a crash or lost connection).
+    pub reconnect: Option<Rejoin>,
+    /// Full servers watched for a free slot.
+    pub queue: Vec<QueueWatch>,
+}
+
+/// An automatic rejoin, shown with a countdown and a Cancel button.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rejoin {
+    pub server_id: Uuid,
+    pub server_name: String,
+    pub at: DateTime<Utc>,
+    pub kind: DisconnectKind,
+    pub detail: Option<String>,
+}
+
+/// A full server watched for a free slot (every 20 s, for an hour at most).
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueWatch {
+    pub address: String,
+    pub name: String,
+    pub since: DateTime<Utc>,
+    #[serde(skip)]
+    pub next_check: Instant,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncInfo {
+    /// "synced", "pending" (changes waiting), "syncing", "offline" (retried soon), "paused" (the server refused; retried
+    /// in 10 minutes, `message` says why).
+    pub state: &'static str,
+    pub message: Option<String>,
+    pub pending: usize,
+}
+
+/// Why the last sync failed. `temporary` (offline, server busy) is retried soon; the rest waits 10 minutes.
+#[derive(Clone, Debug)]
+pub struct SyncProblem {
+    pub message: String,
+    pub temporary: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FiveMInfo {
+    /// Either client was found.
+    pub installed: bool,
+    /// The FiveM Legacy folder, if found.
+    pub legacy: Option<String>,
+    /// The FiveM Enhanced folder, if found.
+    pub enhanced: Option<String>,
+    pub running: bool,
+    pub game: bool,
+    /// Which client the running game is.
+    pub edition: Option<Edition>,
+    /// Where GTA V and GTA V Enhanced are installed.
+    pub games: Games,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playing {
+    pub server_id: Option<Uuid>,
+    pub server_name: Option<String>,
+    pub started_at: DateTime<Utc>,
+}

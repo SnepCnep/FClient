@@ -1,0 +1,75 @@
+# Builds the Windows installer for a version tag (v2.0.0, …) and puts it in a draft release with its SHA-256.
+# Check the draft, then publish it on GitHub. Release builds use the official backend unless the repository
+# variable FCLIENT_API_URL is set (Settings → Secrets and variables → Actions → Variables).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag to build, such as v2.0.0. It must exist and match the version in src-tauri/tauri.conf.json."
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: Windows installer
+    runs-on: windows-latest
+    env:
+      # Passed through the environment, never pasted into scripts.
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check the version
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne $env:TAG) { throw "The tag $env:TAG doesn't match version $version in src-tauri/tauri.conf.json." }
+          "VERSION=$version" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Interface packages
+        working-directory: ui
+        run: bun install --frozen-lockfile
+
+      - name: Build
+        shell: pwsh
+        env:
+          API_URL: ${{ vars.FCLIENT_API_URL }}
+        run: |
+          if ($env:API_URL) { $env:FCLIENT_API_URL = $env:API_URL }
+          bunx @tauri-apps/cli@2 build --ci
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $name = "FClient_$($env:VERSION)_x64-setup.exe"
+          $setup = "target/release/bundle/nsis/$name"
+          if (-not (Test-Path $setup)) { throw "The installer wasn't built: $setup" }
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Out-File -Encoding ascii "$setup.sha256"
+          "SETUP=$setup" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "SHA256: $hash" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      - name: Draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --draft --verify-tag --generate-notes --title "FClient $($env:VERSION)"
+          }
+          gh release upload $env:TAG $env:SETUP "$($env:SETUP).sha256" --clobber
