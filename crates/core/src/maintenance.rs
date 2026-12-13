@@ -113,7 +113,7 @@ pub fn cache_folders(app_folder: &Path) -> Vec<CacheFolder> {
         .iter()
         .map(|(id, rel, recommended)| {
             let path = app_folder.join(rel);
-            let exists = path.is_dir();
+            let exists = path.is_dir() && no_links_below(app_folder, rel);
             let (bytes, files) = if exists { measure(&path) } else { (0, 0) };
             CacheFolder { id: (*id).into(), path, exists, bytes, files, recommended: *recommended }
         })
@@ -150,12 +150,26 @@ fn empty_folder(dir: &Path, result: &mut CleanResult) {
     }
 }
 
-/// Empties the chosen cache folders (by id), best effort. Unknown ids are ignored.
+/// False when `rel` (or a folder on the way to it, like `data`) is a junction or symlink: emptying it would empty
+/// whatever it points to, outside FiveM. The app folder itself may be one (moved to another drive).
+fn no_links_below(app_folder: &Path, rel: &str) -> bool {
+    let mut path = app_folder.to_path_buf();
+    rel.split('/').all(|part| {
+        path.push(part);
+        fs::symlink_metadata(&path).map(|meta| !is_link(&meta)).unwrap_or(true)
+    })
+}
+
+/// Empties the chosen cache folders (by id), best effort. Unknown ids are ignored; a folder that is a link is left.
 pub fn clean(app_folder: &Path, ids: &[String]) -> CleanResult {
     let mut result = CleanResult::default();
     for (id, rel, _) in CACHE_PARTS {
         if ids.iter().any(|i| i == id) {
-            empty_folder(&app_folder.join(rel), &mut result);
+            if no_links_below(app_folder, rel) {
+                empty_folder(&app_folder.join(rel), &mut result);
+            } else {
+                result.skipped += 1;
+            }
         }
     }
     result
@@ -354,6 +368,27 @@ mod tests {
         assert_eq!(result.freed, 10);
         assert!(outside.join("keep.txt").is_file(), "the link's target is untouched");
         assert_eq!(fs::read_dir(app.join("data/cache")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_cache_folder_that_is_a_link_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let outside = dir.path().join("outside");
+        write(&outside.join("cache/keep.txt"), 1000);
+        write(&outside.join("logs/keep.log"), 10);
+        fs::create_dir_all(&app).unwrap();
+        // `data` itself, and `logs`, point somewhere else.
+        if !make_dir_link(&outside, &app.join("data")) || !make_dir_link(&outside.join("logs"), &app.join("logs")) {
+            eprintln!("can't create a link here, skipping");
+            return;
+        }
+        let folders = cache_folders(&app);
+        assert!(!folders[0].exists && !folders[4].exists);
+        let result = clean(&app, &ids(&["cache", "logs"]));
+        assert_eq!(result, CleanResult { freed: 0, skipped: 2 });
+        assert!(outside.join("cache/keep.txt").is_file());
+        assert!(outside.join("logs/keep.log").is_file());
     }
 
     fn set_time(path: &Path, at: SystemTime) {

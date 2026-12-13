@@ -24,6 +24,22 @@ use uuid::Uuid;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The official backend. Forks and self-hosters build with `FCLIENT_API_URL=https://… cargo tauri build`.
+/// Where the window may open links (the opener's scope in capabilities/default.json allows the same).
+const OPENABLE: [&str; 2] = ["https://fclient.snepcnep.nl/", "https://github.com/SnepCnep/"];
+
+/// An announcement's link as the window may open it: a path on FClient's site becomes its full address; a link to
+/// anywhere else is dropped (no button), so the server can't send people to another site or program.
+fn openable_link(link: Option<&str>) -> Option<String> {
+    let link = link?.trim();
+    let full = match link.strip_prefix('/') {
+        Some(path) if !path.starts_with('/') && !path.starts_with('\\') => format!("{}{path}", OPENABLE[0]),
+        Some(_) => return None,
+        None => link.to_string(),
+    };
+    let clean = !full.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'));
+    (clean && OPENABLE.iter().any(|base| full.starts_with(base))).then_some(full)
+}
+
 pub fn api_url() -> String {
     if cfg!(debug_assertions) {
         if let Ok(url) = std::env::var("FCLIENT_API_URL") {
@@ -253,7 +269,10 @@ impl Inner {
             servers: account.map(|a| a.servers.iter().filter(|s| !s.removed).cloned().collect()).unwrap_or_default(),
             playtime: account.map(|a| a.playtime_view(Local::now().date_naive())),
             friends: account.map(|a| a.friends.clone()).unwrap_or_default(),
-            announcement: account.and_then(|a| a.announcement.clone()),
+            announcement: account.and_then(|a| a.announcement.clone()).map(|mut a| {
+                a.link = openable_link(a.link.as_deref());
+                a
+            }),
             settings: self.synced_settings(),
             local: self.local.clone(),
             reconnect: self.reconnect.clone(),
@@ -400,4 +419,20 @@ pub struct Playing {
     pub server_id: Option<Uuid>,
     pub server_name: Option<String>,
     pub started_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::openable_link;
+
+    #[test]
+    fn announcement_links_only_go_to_fclients_own_pages() {
+        assert_eq!(openable_link(Some("/changelog")).as_deref(), Some("https://fclient.snepcnep.nl/changelog"));
+        assert_eq!(openable_link(Some("https://fclient.snepcnep.nl/faq")).as_deref(), Some("https://fclient.snepcnep.nl/faq"));
+        assert_eq!(openable_link(Some("https://github.com/SnepCnep/FClient/releases")).as_deref(), Some("https://github.com/SnepCnep/FClient/releases"));
+        for bad in ["//evil.example/x", "https://evil.example/", "https://fclient.snepcnep.nl.evil.example/", "file:///C:/x.exe", "ms-msdt:/id", "/\\evil", "https://fclient.snepcnep.nl/a b"] {
+            assert_eq!(openable_link(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(openable_link(None), None);
+    }
 }

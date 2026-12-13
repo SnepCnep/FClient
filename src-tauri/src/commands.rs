@@ -6,12 +6,13 @@ use chrono::Utc;
 use fclient_core::api::{DiscordPoll, FriendRequestResult};
 use fclient_core::cfx::{self, ModPolicy, ServerStatus};
 use fclient_core::fivem::{self, gta, process, Edition};
+use fclient_core::loopback::{self, Loopback};
 use fclient_core::packs::{self, Installer, Library, Manifest, Pack};
 use fclient_core::protocol::Reason;
 use fclient_core::settings::{LocalSettings, SyncedSettings};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -20,6 +21,32 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 
 const STATUS_TTL: Duration = Duration::from_secs(60);
+
+/// A full path on one of this PC's drives. A network share (`\\server\share`) could hand FClient a FiveM to
+/// start, or take what it writes.
+#[cfg(windows)]
+pub(crate) fn on_this_pc(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let mut components = path.components();
+    matches!(components.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        && matches!(components.next(), Some(Component::RootDir))
+        && components.all(|c| matches!(c, Component::Normal(_)))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn on_this_pc(path: &Path) -> bool {
+    path.is_absolute() && path.components().all(|c| !matches!(c, std::path::Component::ParentDir))
+}
+
+/// Where an export may be saved: a .zip on this PC (the save dialog's choice).
+pub(crate) fn export_target(path: &Path) -> Result<()> {
+    let zip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    if zip && on_this_pc(path) {
+        Ok(())
+    } else {
+        Err("Save it as a .zip on one of this PC's drives.".into())
+    }
+}
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -63,23 +90,49 @@ pub async fn register(app: AppHandle, shared: State<'_, Shared>, username: Strin
 /// Opens Discord in the browser and waits (up to 5 minutes) until the sign-in finished there.
 #[tauri::command]
 pub async fn login_discord(app: AppHandle, shared: State<'_, Shared>) -> Result<Snapshot> {
-    let start = shared.api.discord_start().await.map_err(err)?;
-    tauri_plugin_opener::open_url(&start.url, None::<&str>).map_err(err)?;
-    let until = Instant::now() + Duration::from_secs(300);
-    while Instant::now() < until {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        match shared.api.discord_poll(&start).await {
-            Ok(DiscordPoll::Done(result)) => {
-                engine::sign_in(&app, result.token, result.user);
-                engine::emit(&app);
-                return Ok(shared.lock().snapshot());
-            }
-            Ok(DiscordPoll::Pending) => continue,
-            Err(e) if e.is_temporary() => continue,
-            Err(e) => return Err(err(e)),
-        }
+    const TOO_LONG: &str = "The Discord sign-in took too long. Try again.";
+    let loopback = Loopback::bind().await.map_err(err)?;
+    let start = shared.api.discord_start(loopback.port).await.map_err(err)?;
+    // Only Discord's own page is opened: never another address or program, whatever the server sent.
+    if !loopback::is_discord_authorize_url(&start.url) {
+        return Err("The server sent a sign-in address that isn't Discord's, so FClient didn't open it.".into());
     }
-    Err("The Discord sign-in took too long. Try again.".into())
+    tauri_plugin_opener::open_url(&start.url, None::<&str>).map_err(err)?;
+
+    // Wait for the browser to come back with the one-time code; meanwhile ask the backend now and then, which says
+    // when the sign-in failed or was cancelled.
+    let wait = tokio::time::timeout(Duration::from_secs(300), async {
+        let came_back = loopback.wait(&start.state);
+        tokio::pin!(came_back);
+        let mut ask = tokio::time::interval(Duration::from_secs(3));
+        loop {
+            tokio::select! {
+                callback = &mut came_back => return callback.map_err(err),
+                _ = ask.tick() => match shared.api.discord_poll(&start, None).await {
+                    Ok(_) => {}
+                    Err(e) if e.is_temporary() => {}
+                    Err(e) => return Err(err(e)),
+                },
+            }
+        }
+    });
+    let code = match wait.await.map_err(|_| TOO_LONG.to_string())?? {
+        loopback::Callback::Code(code) => code,
+        loopback::Callback::Failed => {
+            return Err(match shared.api.discord_poll(&start, None).await {
+                Err(e) => err(e),
+                Ok(_) => "The Discord sign-in didn't finish. Try again.".into(),
+            });
+        }
+    };
+    match shared.api.discord_poll(&start, Some(&code)).await.map_err(err)? {
+        DiscordPoll::Done(result) => {
+            engine::sign_in(&app, result.token, result.user);
+            engine::emit(&app);
+            Ok(shared.lock().snapshot())
+        }
+        DiscordPoll::Pending => Err("The Discord sign-in didn't finish. Try again.".into()),
+    }
 }
 
 #[tauri::command]
@@ -424,6 +477,11 @@ pub fn set_server_edition(app: AppHandle, shared: State<Shared>, id: Uuid, editi
 
 #[tauri::command]
 pub fn set_settings(app: AppHandle, shared: State<Shared>, settings: SyncedSettings, local: LocalSettings) -> Result<()> {
+    for folder in [&local.fivem_folder, &local.enhanced_folder, &local.gta_folder, &local.gta_enhanced_folder].into_iter().flatten() {
+        if !on_this_pc(folder) {
+            return Err(format!("{} isn't a folder on this PC. Choose one on your own drives.", folder.display()));
+        }
+    }
     // A picked game folder must hold the game: say so now instead of quietly searching elsewhere.
     for (picked, edition) in [(&local.gta_folder, Edition::Legacy), (&local.gta_enhanced_folder, Edition::Enhanced)] {
         if let Some(folder) = picked.as_deref().filter(|f| !gta::is_game_folder(f, edition)) {
@@ -586,6 +644,7 @@ pub fn pack_remove(shared: State<Shared>, id: String) -> Result<()> {
 
 #[tauri::command]
 pub async fn pack_export(shared: State<'_, Shared>, id: String, path: PathBuf) -> Result<()> {
+    export_target(&path)?;
     let library = library(&shared);
     tauri::async_runtime::spawn_blocking(move || library.export(&id, &path)).await.map_err(err)?.map_err(err)
 }
@@ -688,5 +747,20 @@ mod tests {
         assert_eq!(super::base64(b"fo"), "Zm8=");
         assert_eq!(super::base64(b"foo"), "Zm9v");
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folders_and_exports_stay_on_this_pc() {
+        use std::path::Path;
+        for ok in [r"C:\Games\FiveM", r"D:\FiveM.app", r"\\?\C:\Games\FiveM"] {
+            assert!(super::on_this_pc(Path::new(ok)), "{ok}");
+        }
+        for bad in [r"\\server\share\FiveM", r"\\?\UNC\server\share\FiveM", r"FiveM", r"C:FiveM", r"C:\Games\..\Windows", r"\Games"] {
+            assert!(!super::on_this_pc(Path::new(bad)), "{bad}");
+        }
+        assert!(super::export_target(Path::new(r"C:\Users\me\Desktop\pack.ZIP")).is_ok());
+        assert!(super::export_target(Path::new(r"C:\Users\me\Desktop\pack.exe")).is_err());
+        assert!(super::export_target(Path::new(r"\\server\share\pack.zip")).is_err());
     }
 }

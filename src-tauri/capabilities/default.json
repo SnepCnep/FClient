@@ -11,6 +11,13 @@
     "core:window:allow-start-dragging",
     "dialog:allow-open",
     "dialog:allow-save",
-    "opener:allow-open-url"
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://fclient.snepcnep.nl" },
+        { "url": "https://fclient.snepcnep.nl/*" },
+        { "url": "https://github.com/SnepCnep/*" }
+      ]
+    }
   ]
 }

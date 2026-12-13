@@ -60,7 +60,7 @@ Opened in a normal browser, the interface uses built-in sample data, so you don'
 | Variable | What it does |
 | --- | --- |
 | `FCLIENT_DATA_DIR` | Keeps FClient's data in this folder instead of `%APPDATA%\FClient`. Use it for testing, so you never touch your real data. |
-| `FCLIENT_API_URL` | Points the app at another backend, such as `http://localhost:3000`. Debug builds read it when they start. Release builds take it at build time, which is how you build for your own server. |
+| `FCLIENT_API_URL` | Points the app at another backend, such as `http://localhost:3000`. Debug builds read it when they start. Release builds take it at build time, which is how you build for your own server. Profile pictures only load from the official site in release builds: for a local backend, build with `cargo tauri build --config tauri.localhost.conf.json` (from `src-tauri`), and for your own server add its address to `img-src` in `tauri.conf.json`. |
 
 ### Checks
 

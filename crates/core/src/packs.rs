@@ -23,8 +23,19 @@ const MAX_BYTES: u64 = 40 * 1024 * 1024 * 1024;
 /// Files at least this big are hard-linked instead of copied when possible (FiveM only reads them).
 const LINK_FROM_BYTES: u64 = 4 * 1024 * 1024;
 const SEARCH_DEPTH: usize = 4;
-/// Never part of a graphics pack.
-const BLOCKED: [&str; 9] = ["exe", "bat", "cmd", "ps1", "vbs", "js", "scr", "msi", "com"];
+/// Never part of a graphics pack: programs, scripts and shortcuts Windows would run.
+const BLOCKED: &[&str] = &[
+    "exe", "com", "scr", "pif", "cpl", "msi", "msp", "msc", "bat", "cmd", "ps1", "psm1", "psd1", "vb", "vbs", "vbe",
+    "js", "jse", "ws", "wsf", "wsh", "hta", "jar", "reg", "lnk", "url", "scf", "inf", "sys", "application",
+    "appref-ms", "gadget",
+];
+/// FiveM's own code lives in `citizen`: a pack or mod may change settings there, never put code there.
+const CITIZEN_CODE: &[&str] = &["dll", "asi", "lua", "so"];
+/// Names Windows treats as devices, whatever the extension.
+const DEVICE_NAMES: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2",
+    "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
 /// Code FiveM can load (ReShade's dxgi.dll): allowed, but the user is told.
 const PROGRAMS: [&str; 2] = ["dll", "asi"];
 
@@ -527,13 +538,29 @@ fn check_relative(relative: &str) -> Result<(), PackError> {
 }
 
 pub(crate) fn check_file_name(path: &Path) -> Result<(), PackError> {
-    if path.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Err(PackError::UnsafePath(path.display().to_string()));
+    let mut in_citizen = false;
+    for component in path.components() {
+        let Component::Normal(part) = component else { return Err(PackError::UnsafePath(path.display().to_string())) };
+        let part = part.to_string_lossy();
+        if !plain_name(&part) {
+            return Err(PackError::UnsafePath(path.display().to_string()));
+        }
+        in_citizen |= part.eq_ignore_ascii_case("citizen");
     }
-    if extension_in(path, &BLOCKED) {
+    if extension_in(path, BLOCKED) || (in_citizen && extension_in(path, CITIZEN_CODE)) {
         return Err(PackError::Blocked(path.display().to_string()));
     }
     Ok(())
+}
+
+/// A file or folder name Windows stores as written: no trailing dot or space (`setup.exe.` would become
+/// `setup.exe`), no `:` (a hidden stream), no device name, nothing Windows can't have in a name.
+fn plain_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
+    !part.is_empty()
+        && !part.ends_with(['.', ' '])
+        && !part.chars().any(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*' | '\\'))
+        && !DEVICE_NAMES.contains(&stem.as_str())
 }
 
 pub(crate) fn extension_in(path: &Path, list: &[&str]) -> bool {
@@ -670,6 +697,21 @@ mod tests {
         assert!(check_relative("C:/Windows/x.dll").is_err());
         assert!(check_relative("data/x.dat").is_err());
         assert!(check_relative("plugins/reshade-shaders/x.fx").is_ok());
+
+        // Tricks Windows would turn into a program, a hidden stream or a device.
+        for bad in ["mods/setup.exe.", "mods/setup.exe ", "mods/x.rpf:evil.exe", "mods/nul.rpf", "mods/CON", "mods/a?.rpf"] {
+            assert!(check_relative(bad).is_err(), "{bad}");
+        }
+        for blocked in ["mods/help.hta", "mods/go.lnk", "plugins/x.jar", "mods/tweak.reg", "mods/x.PS1"] {
+            assert!(matches!(check_relative(blocked), Err(PackError::Blocked(_))), "{blocked}");
+        }
+        // Code in FiveM's own folder, even ReShade-style.
+        for code in ["citizen/dxgi.dll", "citizen/common/x.asi", "citizen/scripting/lua/x.lua"] {
+            assert!(matches!(check_relative(code), Err(PackError::Blocked(_))), "{code}");
+        }
+        assert!(check_relative("citizen/common/data/visualsettings.dat").is_ok());
+        assert!(check_relative("plugins/dxgi.dll").is_ok());
+        assert!(check_relative("mods/console.rpf").is_ok(), "only the exact device name");
     }
 
     #[test]

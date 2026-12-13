@@ -140,13 +140,15 @@ impl Api {
         self.send(self.post("/api/auth/register").json(&body), None).await
     }
 
-    /// Sign in with Discord: open `url` in the browser, then poll with state + secret.
-    pub async fn discord_start(&self) -> Result<DiscordStart, ApiError> {
-        self.send(self.post("/api/auth/discord/start").json(&json!({ "remember": true })), None).await
+    /// Sign in with Discord: open `url` in the browser; after Discord the backend sends the browser to
+    /// `http://127.0.0.1:<port>` (see [`crate::loopback`]) with a one-time code, which finishes it.
+    pub async fn discord_start(&self, port: u16) -> Result<DiscordStart, ApiError> {
+        self.send(self.post("/api/auth/discord/start").json(&json!({ "remember": true, "port": port })), None).await
     }
 
-    pub async fn discord_poll(&self, start: &DiscordStart) -> Result<DiscordPoll, ApiError> {
-        let body = json!({ "state": start.state, "secret": start.secret });
+    /// Without `code`: still waiting, or why it failed. With the code from the browser: the session.
+    pub async fn discord_poll(&self, start: &DiscordStart, code: Option<&str>) -> Result<DiscordPoll, ApiError> {
+        let body = json!({ "state": start.state, "secret": start.secret, "code": code });
         self.send(self.post("/api/auth/discord/poll").json(&body), None).await
     }
 

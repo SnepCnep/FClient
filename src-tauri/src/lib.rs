@@ -20,13 +20,15 @@ use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 /// `--join <address>` (server shortcuts) and `--background` (start with Windows).
 fn handle_args(app: &AppHandle, args: &[String]) {
     if let Some(i) = args.iter().position(|a| a == "--join") {
-        if let Some(address) = args.get(i + 1).cloned() {
+        // Only a real server address is saved and joined. Anything on this PC can start FClient with arguments,
+        // so this never closes a running FiveM (the in-app Join button can).
+        if let Some(address) = args.get(i + 1).and_then(|a| fclient_core::address::normalize(a)).map(|n| n.address) {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let shared = app.state::<Shared>();
                 let id = shared.lock().server_for_address(&address, false, None, None);
                 if let Some(id) = id {
-                    let _ = commands::join_server(&app, id, true).await;
+                    let _ = commands::join_server(&app, id, false).await;
                 }
             });
         }

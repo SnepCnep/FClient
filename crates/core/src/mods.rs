@@ -35,6 +35,8 @@ const SHADERS_DIR: &str = "reshade-shaders";
 const SHADER_FILES: [&str; 9] = ["fx", "fxh", "png", "jpg", "jpeg", "dds", "bmp", "tga", "txt"];
 const MAX_DLL: u64 = 64 * 1024 * 1024;
 const MAX_RESHADE_BYTES: u64 = 1024 * 1024 * 1024;
+/// One shader or texture: each is read into memory before it is written.
+const MAX_SHADER_FILE: u64 = 64 * 1024 * 1024;
 const MAX_PRESET: u64 = 1024 * 1024;
 /// How deep and how much of `plugins` the ReShade scan reads.
 const SCAN_DEPTH: usize = 8;
@@ -767,11 +769,9 @@ pub fn install_reshade(app: &Path, source: &Path, backups: &Path) -> Result<ReSh
     for (source_path, part) in &files {
         match part {
             Part::Shader(target) => {
-                let bytes = read(source_path, MAX_RESHADE_BYTES)?;
+                let left = MAX_RESHADE_BYTES - total;
+                let bytes = read(source_path, MAX_SHADER_FILE.min(left))?;
                 total += bytes.len() as u64;
-                if total > MAX_RESHADE_BYTES {
-                    return Err(message("The download is too big."));
-                }
                 put(target, &bytes)?;
                 shader_files += 1;
             }

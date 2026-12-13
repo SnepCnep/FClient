@@ -94,6 +94,7 @@ pub fn profile_delete(id: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn profile_export(id: String, path: PathBuf) -> Result<(), String> {
+    crate::commands::export_target(&path)?;
     blocking(move || profiles::export_zip(&profiles_dir(), &id, &path)).await
 }
 

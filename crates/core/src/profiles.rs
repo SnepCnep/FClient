@@ -301,7 +301,18 @@ pub fn import_zip(dir: &Path, from: &Path) -> Result<Profile, String> {
     } else {
         name.trim().to_string()
     };
-    let notes: String = manifest.notes.chars().take(1000).collect();
+    let mut notes: String = manifest.notes.chars().take(1000).collect();
+    // FiveM runs fivem.cfg as console commands when it starts: from someone else's profile only settings and
+    // keybinds come along, never a line that connects, quits or runs other files.
+    for (item, _, data) in &mut found {
+        if *item == "fivemCfg" {
+            let (safe, dropped) = safe_fivem_cfg(data);
+            *data = safe;
+            if dropped > 0 {
+                notes = format!("{notes}\n(FClient left out {dropped} line(s) of fivem.cfg that would run commands.)").trim().to_string();
+            }
+        }
+    }
     let items = found.iter().map(|(i, ..)| i.to_string()).collect();
     create(dir, &name, &notes, items, |files| {
         for (_, file, data) in &found {
@@ -309,6 +320,49 @@ pub fn import_zip(dir: &Path, from: &Path) -> Result<Profile, String> {
         }
         Ok(())
     })
+}
+
+/// Commands a bound key may never run from an imported profile.
+const BIND_DENIED: [&str; 14] = [
+    "connect", "disconnect", "reconnect", "quit", "exit", "exec", "alias", "wait", "vstr", "cmd", "set", "seta", "sets", "loadlevel",
+];
+
+/// The lines of a fivem.cfg that only set a setting or bind a key to a plain command: `set(a) name value`,
+/// `(r)bind device key "command"`, `unbind device key`, comments and blank lines. Returns them and how many lines
+/// were left out.
+fn safe_fivem_cfg(data: &[u8]) -> (Vec<u8>, usize) {
+    let text = String::from_utf8_lossy(data);
+    let name = |s: &str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c));
+    let mut kept = Vec::new();
+    let mut dropped = 0;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let words: Vec<&str> = trimmed.split_whitespace().collect();
+        let safe = trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with('#')
+            || (!trimmed.contains(';')
+                && match words.first().map(|w| w.to_ascii_lowercase()).as_deref() {
+                    Some("set" | "seta") => words.len() >= 2 && name(words[1]),
+                    Some("unbind") => words.len() == 3,
+                    Some("bind" | "rbind") if words.len() >= 4 => {
+                        let command = words[3..].join(" ");
+                        let first = command.trim_matches('"').trim_start_matches(['+', '-']).split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                        name(&first) && !BIND_DENIED.contains(&first.as_str())
+                    }
+                    _ => false,
+                });
+        if safe {
+            kept.push(line);
+        } else {
+            dropped += 1;
+        }
+    }
+    let mut out = kept.join("\r\n");
+    if !out.is_empty() {
+        out.push_str("\r\n");
+    }
+    (out.into_bytes(), dropped)
 }
 
 /// Values for the `<graphics>` element, in v1's table (a few like quality, plus the fixed ones).
@@ -503,7 +557,7 @@ mod tests {
     #[test]
     fn export_import_round_trip() {
         let e = env();
-        fs::write(e.t.citizen.join("fivem.cfg"), "cfg").unwrap();
+        fs::write(e.t.citizen.join("fivem.cfg"), "seta a 1\r\n").unwrap();
         fs::write(e.t.citizen.join("gta5_settings.xml"), XML).unwrap();
         let p = save(&e.dir, &e.t, "Mine", "hi", &items(&["fivemCfg", "graphics", "kvs"])).unwrap();
         let zip_path = e.backups.join("p.zip");
@@ -520,7 +574,7 @@ mod tests {
         assert_eq!((q.name.as_str(), q.notes.as_str()), ("Mine (2)", "hi"));
         assert_eq!(q.items, items(&["fivemCfg", "graphics"]));
         assert_ne!(q.id, p.id);
-        assert_eq!(fs::read_to_string(e.dir.join(&q.id).join("files").join("fivem.cfg")).unwrap(), "cfg");
+        assert_eq!(fs::read_to_string(e.dir.join(&q.id).join("files").join("fivem.cfg")).unwrap(), "seta a 1\r\n");
         let only_kvs = save(&e.dir, &e.t, "k", "", &items(&["kvs"])).unwrap();
         assert!(export_zip(&e.dir, &only_kvs.id, &e.backups.join("k.zip")).is_err());
     }
@@ -598,5 +652,28 @@ mod tests {
         set_channel(&e.t, "beta", &e.backups).unwrap();
         assert_eq!(fs::read_to_string(&ini).unwrap(), "[Other]\r\nA=1\r\n[Game]\r\nUpdateChannel=beta\r\n");
         assert_eq!(channel(&e.t).as_deref(), Some("beta"));
+    }
+
+    #[test]
+    fn imported_fivem_cfg_keeps_only_settings_and_plain_binds() {
+        let cfg = concat!(
+            "// keys\n",
+            "seta profile_fpsLimit 120\n",
+            "bind keyboard F1 \"+openmenu\"\n",
+            "rbind keyboard F2 \"emotes\"\n",
+            "unbind keyboard F3\n",
+            "bind keyboard F4 \"connect evil.example:30120\"\n",
+            "bind keyboard F5 \"quit\"\n",
+            "seta x 1; quit\n",
+            "exec other.cfg\n",
+            "connect evil.example\n",
+            "bind keyboard F6 \"+a; connect evil\"\n",
+        );
+        let (safe, dropped) = safe_fivem_cfg(cfg.as_bytes());
+        assert_eq!(
+            String::from_utf8(safe).unwrap(),
+            "// keys\r\nseta profile_fpsLimit 120\r\nbind keyboard F1 \"+openmenu\"\r\nrbind keyboard F2 \"emotes\"\r\nunbind keyboard F3\r\n"
+        );
+        assert_eq!(dropped, 6);
     }
 }

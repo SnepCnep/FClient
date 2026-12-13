@@ -132,23 +132,57 @@ pub fn parse_list_entry(code: &str, root: &Value) -> ServerStatus {
             .and_then(cfx_image)
             .or_else(|| data["iconVersion"].as_i64().map(|v| format!("{SERVER_LIST}/icon/{code}/{v}.png"))),
         banner_url: vars["banner_detail"].as_str().and_then(cfx_image),
-        endpoints: data["connectEndPoints"].as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()).unwrap_or_default(),
+        endpoints: endpoints(&data["connectEndPoints"]),
         pure_level: u8::try_from(int(&vars["sv_pureLevel"])).ok().filter(|l| *l > 0),
         locale: vars["locale"].as_str().map(String::from),
         edition: crate::fivem::Edition::of_game(vars["gamename"].as_str().unwrap_or_default()),
     }
 }
 
-async fn from_server(http: &reqwest::Client, server_address: &str) -> Option<ServerStatus> {
+/// A server's connect endpoints (the owner chooses them): at most 8 real host:port addresses, normalized.
+fn endpoints(value: &Value) -> Vec<String> {
+    let list = value.as_array().map(Vec::as_slice).unwrap_or_default();
+    list.iter().filter_map(Value::as_str).filter(|e| e.len() <= 100).filter_map(address::normalize_endpoint).take(8).collect()
+}
+
+/// What a server's own status pages may be: enough for 2048 players, not a memory bomb.
+const MAX_SERVER_JSON: usize = 256 * 1024;
+
+/// For asking a server directly: it may not send the request on elsewhere (a redirect to this PC or its network).
+fn probe_client() -> &'static reqwest::Client {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .user_agent(concat!("FClient/", env!("CARGO_PKG_VERSION"), " (+https://github.com/SnepCnep/fclient)"))
+            .timeout(Duration::from_secs(6))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("HTTP client")
+    });
+    &CLIENT
+}
+
+/// A server's JSON page, read up to [`MAX_SERVER_JSON`] bytes (None when it's bigger, missing or not JSON).
+async fn server_json(url: &str) -> Option<Value> {
+    let mut response = probe_client().get(url).send().await.ok()?.error_for_status().ok()?;
+    if response.content_length().is_some_and(|n| n > MAX_SERVER_JSON as u64) {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > MAX_SERVER_JSON {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).ok()
+}
+
+async fn from_server(_http: &reqwest::Client, server_address: &str) -> Option<ServerStatus> {
     let host = address::with_port(&address::normalize(server_address)?.address);
     // Most servers answer on http; some join addresses sit behind https.
     for scheme in ["http", "https"] {
-        let Ok(response) = http.get(format!("{scheme}://{host}/dynamic.json")).send().await else { continue };
-        let Ok(root) = response.json::<Value>().await else { continue };
-        let player_list = match http.get(format!("{scheme}://{host}/players.json")).send().await {
-            Ok(r) => r.json::<Value>().await.map(|v| players(&v)).unwrap_or_default(),
-            Err(_) => vec![],
-        };
+        let Some(root) = server_json(&format!("{scheme}://{host}/dynamic.json")).await else { continue };
+        let player_list = server_json(&format!("{scheme}://{host}/players.json")).await.map(|v| players(&v)).unwrap_or_default();
         return Some(ServerStatus {
             online: true,
             name: root["hostname"].as_str().map(clean),
@@ -214,7 +248,7 @@ mod tests {
         assert_eq!(status.icon_url.as_deref(), Some("https://frontend.cfx-services.net/api/servers/icon/abc123/12345.png"));
         assert_eq!(status.banner_url, None);
         assert_eq!(status.pure_level, Some(1));
-        assert_eq!(status.endpoints, vec!["https://join.example.nl:30120/"]);
+        assert_eq!(status.endpoints, vec!["join.example.nl:30120"], "normalized");
     }
 
     #[test]
