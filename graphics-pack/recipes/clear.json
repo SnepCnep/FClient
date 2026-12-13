@@ -1,0 +1,16 @@
+{
+  "name": "FClient Clear",
+  "version": "1.0",
+  "author": "SnepCnep",
+  "description": "Clean and sharp, with fewer effects in your way. Made for busy servers and older PCs.",
+  "plan": [
+    "Less bloom and glare around lights, so the picture stays crisp",
+    "Lens flare and dirt on the lens much weaker",
+    "Less depth-of-field blur and motion blur",
+    "Lighter distance fog and haze, so you see further",
+    "Nights a little brighter, so you can still see without turning up gamma",
+    "Natural colours: no grading on top"
+  ],
+  "visualsettings": [],
+  "timecycle": []
+}

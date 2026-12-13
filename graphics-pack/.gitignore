@@ -1,0 +1,9 @@
+# Rockstar's own files and everything made from them: never commit these.
+base/
+dist/
+
+# Before/after game screenshots: kept local.
+shots/
+
+# Your own mods for the packs (.rpf, ReShade, loose files): often big, and other people's mods have their own licences.
+extras/

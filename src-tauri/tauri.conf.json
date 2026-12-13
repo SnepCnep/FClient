@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FClient",
+  "mainBinaryName": "FClient",
+  "version": "2.0.0-beta.1",
+  "identifier": "nl.snepcnep.fclient",
+  "build": {
+    "frontendDist": "../ui/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "bun run --cwd ui dev",
+    "beforeBuildCommand": "bun run --cwd ui build"
+  },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": {
+      "csp": "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; img-src 'self' data: blob: https://frontend.cfx-services.net https://cfx-server-metadata.cfx-services.net https://fclient.snepcnep.nl; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src ipc: http://ipc.localhost",
+      "devCsp": "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; img-src 'self' data: blob: https://frontend.cfx-services.net https://cfx-server-metadata.cfx-services.net https://fclient.snepcnep.nl http://localhost:3000; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "FClient",
+    "copyright": "FClient contributors, GPL-3.0-or-later",
+    "category": "Utility",
+    "shortDescription": "FiveM companion: playtime, friends, servers, graphics packs",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "languages": ["English", "Dutch"]
+      }
+    }
+  }
+}

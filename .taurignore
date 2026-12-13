@@ -1,0 +1,4 @@
+# The Tauri CLI runs beforeDevCommand and beforeBuildCommand in the first folder below the current one that has a
+# package.json. Hiding ui/ makes that this folder, so `cargo tauri dev` and `cargo tauri build` work from here
+# (as the README and the release workflow run them) as well as from src-tauri.
+ui/
