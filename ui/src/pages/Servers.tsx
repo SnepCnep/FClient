@@ -247,18 +247,6 @@ function ServerDetails({ id, server, status, total, snapshot, packs, profiles }:
             <h3 className="section-title section-title-sm">{t.servers.playersOnline} · <span className="num">{number(status.players, lang)}</span></h3>
             <QueueButton address={server.address} name={server.name} full={full} small />
           </div>
-          {status.playerList.length === 0 ? (
-            <p className="faint small">{t.servers.noPlayersListed}</p>
-          ) : (
-            <ul className="player-list">
-              {status.playerList.slice(0, 24).map((p, i) => (
-                <li key={`${p.name}-${i}`}>
-                  <span>{p.name}</span>
-                  <span className="num faint">{p.ping} ms</span>
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       )}
     </div>

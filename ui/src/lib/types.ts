@@ -177,7 +177,6 @@ export interface ServerStatus {
   name: string | null;
   players: number;
   maxPlayers: number;
-  playerList: { name: string; ping: number }[];
   iconUrl: string | null;
   /** The listing's wide banner (Cfx.re image host), or null. */
   bannerUrl: string | null;

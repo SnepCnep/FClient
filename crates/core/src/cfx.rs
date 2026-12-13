@@ -16,19 +16,11 @@ static COLOR_CODES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\^\d").unwra
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Player {
-    pub name: String,
-    pub ping: i64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ServerStatus {
     pub online: bool,
     pub name: Option<String>,
     pub players: i64,
     pub max_players: i64,
-    pub player_list: Vec<Player>,
     /// An https URL (Cfx.re list) or none.
     pub icon_url: Option<String>,
     /// The listing's wide banner, on Cfx.re's image host, or none.
@@ -126,7 +118,6 @@ pub fn parse_list_entry(code: &str, root: &Value) -> ServerStatus {
         name: name.map(clean),
         players: int(&data["clients"]),
         max_players: int(&data["sv_maxclients"]),
-        player_list: players(&data["players"]),
         icon_url: vars["icon_url"]
             .as_str()
             .and_then(cfx_image)
@@ -182,30 +173,15 @@ async fn from_server(_http: &reqwest::Client, server_address: &str) -> Option<Se
     // Most servers answer on http; some join addresses sit behind https.
     for scheme in ["http", "https"] {
         let Some(root) = server_json(&format!("{scheme}://{host}/dynamic.json")).await else { continue };
-        let player_list = server_json(&format!("{scheme}://{host}/players.json")).await.map(|v| players(&v)).unwrap_or_default();
         return Some(ServerStatus {
             online: true,
             name: root["hostname"].as_str().map(clean),
             players: int(&root["clients"]),
             max_players: int(&root["sv_maxclients"]),
-            player_list,
             ..ServerStatus::default()
         });
     }
     Some(ServerStatus::default())
-}
-
-fn players(value: &Value) -> Vec<Player> {
-    let mut list: Vec<Player> = value
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .map(|p| Player { name: p["name"].as_str().map(clean).unwrap_or_else(|| "?".into()), ping: int(&p["ping"]) })
-                .collect()
-        })
-        .unwrap_or_default();
-    list.sort_by_key(|p| p.name.to_lowercase());
-    list
 }
 
 /// Numbers come as numbers or strings depending on the server.
@@ -244,7 +220,6 @@ mod tests {
         assert!(status.online);
         assert_eq!(status.name.as_deref(), Some("Example RP"));
         assert_eq!((status.players, status.max_players), (87, 128));
-        assert_eq!(status.player_list, vec![Player { name: "Amy".into(), ping: 25 }, Player { name: "zed".into(), ping: 40 }]);
         assert_eq!(status.icon_url.as_deref(), Some("https://frontend.cfx-services.net/api/servers/icon/abc123/12345.png"));
         assert_eq!(status.banner_url, None);
         assert_eq!(status.pure_level, Some(1));

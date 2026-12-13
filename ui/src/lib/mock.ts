@@ -87,17 +87,15 @@ const statusFor: Record<string, Omit<ServerStatus, "modPolicy">> = {
   [drift.address]: live("Drift Society", 23, 64, null),
   [paleto.address]: live("Paleto Pines [Enhanced]", 97, 150, null),
   [sunset.address]: live("Sunset Racing League", 12, 48, 1),
-  [dev.address]: { online: false, name: null, players: 0, maxPlayers: 0, playerList: [], iconUrl: null, bannerUrl: null, edition: null, endpoints: [], pureLevel: null, locale: null },
+  [dev.address]: { online: false, name: null, players: 0, maxPlayers: 0, iconUrl: null, bannerUrl: null, edition: null, endpoints: [], pureLevel: null, locale: null },
 };
 
 function live(name: string, players: number, maxPlayers: number, pureLevel: number | null): Omit<ServerStatus, "modPolicy"> {
-  const names = ["Ava_K", "Milo", "Jessie Ray", "dutchdriver", "Noor", "T. Vega", "frosty", "Kai", "LunaRP", "Sem"];
   return {
     online: true,
     name,
     players,
     maxPlayers,
-    playerList: names.slice(0, Math.min(players, names.length)).map((n, i) => ({ name: n, ping: 24 + ((i * 37) % 90) })),
     iconUrl: icon(name),
     bannerUrl: name.startsWith("Sunset") ? null : banner(name, name),
     edition: null,

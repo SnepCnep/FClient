@@ -373,9 +373,6 @@ input[type="checkbox"]:not(.switch) { width: 16px; height: 16px; margin: 0; flex
 .facts-wide { grid-column: 1 / -1; }
 .facts select { min-width: 240px; }
 .players { display: grid; gap: 8px; align-content: start; }
-.player-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; border-radius: 10px; border: 1px solid var(--line); }
-.player-list li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 12px; font-size: 13px; }
-.player-list li + li { border-top: 1px solid var(--line); }
 
 .search { position: relative; display: flex; align-items: center; }
 .search svg { position: absolute; left: 12px; color: var(--faint); pointer-events: none; }

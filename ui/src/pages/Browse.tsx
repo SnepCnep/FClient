@@ -330,21 +330,6 @@ function ServerDrawer({ server, savedId, onClose, onTag }: { server: ListedServe
               {server.tags.map((tag) => <button key={tag} type="button" className="chip" onClick={() => onTag(tag)}>{tag}</button>)}
             </div>
           )}
-          <h3 className="section-title section-title-sm">{t.browse.playerList}</h3>
-          {!status ? (
-            <p className="faint small">{t.browse.loadingPlayers}</p>
-          ) : status.playerList.length === 0 ? (
-            <p className="faint small">{t.browse.noPlayerList}</p>
-          ) : (
-            <ul className="player-list">
-              {status.playerList.slice(0, 200).map((p, i) => (
-                <li key={`${p.name}-${i}`}>
-                  <span>{p.name}</span>
-                  <span className="num faint">{p.ping} ms</span>
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       </aside>
     </div>
