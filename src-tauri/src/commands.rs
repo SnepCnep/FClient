@@ -5,6 +5,7 @@ use crate::state::{Shared, Snapshot};
 use chrono::Utc;
 use fclient_core::api::{DiscordPoll, FriendRequestResult};
 use fclient_core::cfx::{self, ModPolicy, ServerStatus};
+use fclient_core::drives::on_this_pc;
 use fclient_core::fivem::{self, gta, process, Edition};
 use fclient_core::loopback::{self, Loopback};
 use fclient_core::packs::{self, Installer, Library, Manifest, Pack};
@@ -21,22 +22,6 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 
 const STATUS_TTL: Duration = Duration::from_secs(60);
-
-/// A full path on one of this PC's drives. A network share (`\\server\share`) could hand FClient a FiveM to
-/// start, or take what it writes.
-#[cfg(windows)]
-pub(crate) fn on_this_pc(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    let mut components = path.components();
-    matches!(components.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-        && matches!(components.next(), Some(Component::RootDir))
-        && components.all(|c| matches!(c, Component::Normal(_)))
-}
-
-#[cfg(not(windows))]
-pub(crate) fn on_this_pc(path: &Path) -> bool {
-    path.is_absolute() && path.components().all(|c| !matches!(c, std::path::Component::ParentDir))
-}
 
 /// Where an export may be saved: a .zip on this PC (the save dialog's choice).
 pub(crate) fn export_target(path: &Path) -> Result<()> {
@@ -751,14 +736,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn folders_and_exports_stay_on_this_pc() {
+    fn exports_are_zips_on_this_pc() {
         use std::path::Path;
-        for ok in [r"C:\Games\FiveM", r"D:\FiveM.app", r"\\?\C:\Games\FiveM"] {
-            assert!(super::on_this_pc(Path::new(ok)), "{ok}");
-        }
-        for bad in [r"\\server\share\FiveM", r"\\?\UNC\server\share\FiveM", r"FiveM", r"C:FiveM", r"C:\Games\..\Windows", r"\Games"] {
-            assert!(!super::on_this_pc(Path::new(bad)), "{bad}");
-        }
         assert!(super::export_target(Path::new(r"C:\Users\me\Desktop\pack.ZIP")).is_ok());
         assert!(super::export_target(Path::new(r"C:\Users\me\Desktop\pack.exe")).is_err());
         assert!(super::export_target(Path::new(r"\\server\share\pack.zip")).is_err());

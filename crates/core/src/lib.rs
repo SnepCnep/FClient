@@ -10,6 +10,7 @@ pub mod address;
 pub mod api;
 pub mod browse;
 pub mod cfx;
+pub mod drives;
 pub mod fivem;
 pub mod loopback;
 pub mod maintenance;

@@ -640,6 +640,9 @@ fn part_of(relative: &Path) -> Option<Part> {
         Component::Normal(n) => Some(n.to_string_lossy().to_string()),
         _ => None,
     }).collect::<Option<_>>()?;
+    if !names.iter().all(|n| packs::plain_name(n)) {
+        return None;
+    }
     let file = names.last()?.clone();
     let lower = file.to_ascii_lowercase();
     if lower == "reshade64.dll" || lower == "dxgi.dll" {
@@ -1138,5 +1141,13 @@ mod tests {
         );
         assert_eq!(set_ini("[INPUT]\nKey=1\n", "GENERAL", "A", "1"), "[GENERAL]\nA=1\n[INPUT]\nKey=1\n");
         assert_eq!(ini_get("[INPUT]\nPresetPath=no\n[GENERAL]\nPresetPath = yes \n", "GENERAL", "PresetPath").as_deref(), Some("yes"));
+    }
+
+    #[test]
+    fn reshade_names_with_windows_tricks_are_skipped() {
+        assert!(matches!(part_of(Path::new("reshade-shaders/Shaders/Bloom.fx")), Some(Part::Shader(_))));
+        for bad in ["Shaders/a.dll:x.png", "Shaders/x.fx.", "Textures/nul.png", "evil:stream.ini"] {
+            assert!(part_of(Path::new(bad)).is_none(), "{bad}");
+        }
     }
 }

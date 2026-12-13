@@ -5,13 +5,19 @@
 
 use reqwest::Url;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, Semaphore};
 
 /// The path the backend redirects the browser to.
 pub const PATH: &str = "/fclient/discord";
 const MAX_REQUEST: usize = 8 * 1024;
+/// How long one connection may take to send its request (and take the answer).
+const CONNECTION_TIME: Duration = Duration::from_secs(3);
+/// Connections handled at once; more are closed right away.
+const MAX_CONNECTIONS: usize = 128;
 
 /// What the browser brought back.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,29 +41,41 @@ impl Loopback {
     }
 
     /// Waits for the browser's redirect for `state`. Anything else (a favicon request, another state) gets a 404 and is
-    /// ignored; a connection that sends nothing is dropped after a few seconds.
+    /// ignored. Each connection is handled on its own and dropped after a few seconds, so connections that send nothing
+    /// (a web page can open them) never hold up the browser's.
     pub async fn wait(&self, state: &str) -> io::Result<Callback> {
+        let (found, mut callbacks) = mpsc::channel(1);
+        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         loop {
-            let (mut stream, _) = self.listener.accept().await?;
-            let request = match tokio::time::timeout(Duration::from_secs(5), read_request(&mut stream)).await {
-                Ok(Ok(request)) => request,
-                _ => continue,
-            };
-            match parse(&request, state) {
-                Some(callback) => {
-                    let page = match callback {
-                        Callback::Code(_) => page("Signed in", "You can close this tab and go back to FClient."),
-                        Callback::Failed => page("That didn't work", "Go back to FClient to see why."),
-                    };
-                    let _ = respond(&mut stream, "200 OK", &page).await;
-                    return Ok(callback);
+            tokio::select! {
+                accepted = self.listener.accept() => {
+                    let (stream, _) = accepted?;
+                    let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
+                    let (found, state) = (found.clone(), state.to_string());
+                    tokio::spawn(async move {
+                        let _slot = slot;
+                        if let Some(callback) = handle(stream, &state).await {
+                            let _ = found.send(callback).await;
+                        }
+                    });
                 }
-                None => {
-                    let _ = respond(&mut stream, "404 Not Found", "").await;
-                }
+                Some(callback) = callbacks.recv() => return Ok(callback),
             }
         }
     }
+}
+
+/// One connection: our callback (answered with a small page), or None after a 404 or a timeout.
+async fn handle(mut stream: TcpStream, state: &str) -> Option<Callback> {
+    let request = tokio::time::timeout(CONNECTION_TIME, read_request(&mut stream)).await.ok()?.ok()?;
+    let callback = parse(&request, state);
+    let (status, body) = match &callback {
+        Some(Callback::Code(_)) => ("200 OK", page("Signed in", "You can close this tab and go back to FClient.")),
+        Some(Callback::Failed) => ("200 OK", page("That didn't work", "Go back to FClient to see why.")),
+        None => ("404 Not Found", String::new()),
+    };
+    let _ = tokio::time::timeout(CONNECTION_TIME, respond(&mut stream, status, &body)).await;
+    callback
 }
 
 async fn read_request(stream: &mut TcpStream) -> io::Result<String> {
@@ -142,6 +160,29 @@ mod tests {
         ] {
             assert!(!is_discord_authorize_url(bad), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn silent_connections_dont_hold_up_the_browser() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port;
+        let started = std::time::Instant::now();
+        let browser = tokio::spawn(async move {
+            // Ten connections that never send anything (as a web page could open), then the real redirect.
+            let mut silent = Vec::new();
+            for _ in 0..10 {
+                silent.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+            }
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream.write_all(b"GET /fclient/discord?state=s2&code=quick HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await.unwrap();
+            assert!(reply.starts_with("HTTP/1.1 200"));
+            drop(silent);
+        });
+        assert_eq!(loopback.wait("s2").await.unwrap(), Callback::Code("quick".into()));
+        assert!(started.elapsed() < Duration::from_secs(2), "answered without waiting for the silent ones");
+        browser.await.unwrap();
     }
 
     #[tokio::test]

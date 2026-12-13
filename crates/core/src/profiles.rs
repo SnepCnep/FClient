@@ -323,13 +323,15 @@ pub fn import_zip(dir: &Path, from: &Path) -> Result<Profile, String> {
 }
 
 /// Commands a bound key may never run from an imported profile.
-const BIND_DENIED: [&str; 14] = [
-    "connect", "disconnect", "reconnect", "quit", "exit", "exec", "alias", "wait", "vstr", "cmd", "set", "seta", "sets", "loadlevel",
+const BIND_DENIED: &[&str] = &[
+    "connect", "disconnect", "reconnect", "quit", "exit", "exec", "execute", "alias", "wait", "vstr", "cmd", "set", "seta",
+    "sets", "setr", "toggle", "loadlevel", "bind", "rbind", "unbind", "unbindall", "nui_devtools",
 ];
 
 /// The lines of a fivem.cfg that only set a setting or bind a key to a plain command: `set(a) name value`,
 /// `(r)bind device key "command"`, `unbind device key`, comments and blank lines. Returns them and how many lines
-/// were left out.
+/// were left out. A line with `;`, a control character (a lone `\r` too) or anything but plain ASCII goes whole,
+/// comments included: FiveM may read those as two commands.
 fn safe_fivem_cfg(data: &[u8]) -> (Vec<u8>, usize) {
     let text = String::from_utf8_lossy(data);
     let name = |s: &str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c));
@@ -338,11 +340,12 @@ fn safe_fivem_cfg(data: &[u8]) -> (Vec<u8>, usize) {
     for line in text.lines() {
         let trimmed = line.trim();
         let words: Vec<&str> = trimmed.split_whitespace().collect();
-        let safe = trimmed.is_empty()
-            || trimmed.starts_with("//")
-            || trimmed.starts_with('#')
-            || (!trimmed.contains(';')
-                && match words.first().map(|w| w.to_ascii_lowercase()).as_deref() {
+        let plain = !line.chars().any(|c| c == ';' || !(c == '\t' || (' '..='~').contains(&c)));
+        let safe = plain
+            && (trimmed.is_empty()
+                || trimmed.starts_with("//")
+                || trimmed.starts_with('#')
+                || match words.first().map(|w| w.to_ascii_lowercase()).as_deref() {
                     Some("set" | "seta") => words.len() >= 2 && name(words[1]),
                     Some("unbind") => words.len() == 3,
                     Some("bind" | "rbind") if words.len() >= 4 => {
@@ -668,12 +671,20 @@ mod tests {
             "exec other.cfg\n",
             "connect evil.example\n",
             "bind keyboard F6 \"+a; connect evil\"\n",
+            // Hidden in a comment, behind a lone carriage return, or in a bind that binds again.
+            "# note; connect evil.example:30120\n",
+            "// note; quit\n",
+            "seta a b\rconnect evil.example\n",
+            "// c\rquit\n",
+            "bind keyboard F7 bind keyboard F8 connect\n",
+            "bind keyboard F9 \"nui_devtools\"\n",
+            "seta name caf\u{e9}\n",
         );
         let (safe, dropped) = safe_fivem_cfg(cfg.as_bytes());
         assert_eq!(
             String::from_utf8(safe).unwrap(),
             "// keys\r\nseta profile_fpsLimit 120\r\nbind keyboard F1 \"+openmenu\"\r\nrbind keyboard F2 \"emotes\"\r\nunbind keyboard F3\r\n"
         );
-        assert_eq!(dropped, 6);
+        assert_eq!(dropped, 13);
     }
 }

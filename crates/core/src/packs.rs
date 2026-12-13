@@ -26,11 +26,16 @@ const SEARCH_DEPTH: usize = 4;
 /// Never part of a graphics pack: programs, scripts and shortcuts Windows would run.
 const BLOCKED: &[&str] = &[
     "exe", "com", "scr", "pif", "cpl", "msi", "msp", "msc", "bat", "cmd", "ps1", "psm1", "psd1", "vb", "vbs", "vbe",
-    "js", "jse", "ws", "wsf", "wsh", "hta", "jar", "reg", "lnk", "url", "scf", "inf", "sys", "application",
-    "appref-ms", "gadget",
+    "js", "jse", "ws", "wsf", "wsh", "wsc", "sct", "hta", "jar", "reg", "lnk", "url", "scf", "inf", "sys", "drv",
+    "ocx", "application", "appref-ms", "gadget", "xbap", "settingcontent-ms", "library-ms", "searchconnector-ms", "xll",
+    "appx", "appxbundle", "msix", "msixbundle", "diagcab", "py", "pyw", "pyz", "pyc", "chm", "hlp", "ps1xml", "ps2",
+    "ps2xml", "psc1", "psc2", "msh", "msh1", "msh2", "mshxml", "msh1xml", "msh2xml", "mof", "iso", "img", "vhd", "vhdx",
 ];
-/// FiveM's own code lives in `citizen`: a pack or mod may change settings there, never put code there.
-const CITIZEN_CODE: &[&str] = &["dll", "asi", "lua", "so"];
+/// FiveM's own code and pages live in `citizen`: a pack may only change game data there.
+const CITIZEN_DATA: &[&str] = &[
+    "dat", "xml", "meta", "ymt", "ytd", "ydr", "ydd", "yft", "ybn", "ycd", "ypt", "ytyp", "ymap", "ynv", "gfx", "rpf",
+    "dds", "png", "jpg", "jpeg", "txt", "ini", "awc", "rel", "nametable", "ide",
+];
 /// Names Windows treats as devices, whatever the extension.
 const DEVICE_NAMES: &[&str] = &[
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2",
@@ -49,7 +54,7 @@ pub enum PackError {
     NoContent,
     #[error("The pack contains a path that isn't allowed: {0}")]
     UnsafePath(String),
-    #[error("The pack contains a program that has nothing to do with graphics: {0}")]
+    #[error("It contains a file FClient won't install (programs, scripts and code aren't allowed here): {0}")]
     Blocked(String),
     #[error("The pack is too big (max {} GB, {} files).", MAX_BYTES / 1024 / 1024 / 1024, MAX_FILES)]
     TooBig,
@@ -538,7 +543,7 @@ fn check_relative(relative: &str) -> Result<(), PackError> {
 }
 
 pub(crate) fn check_file_name(path: &Path) -> Result<(), PackError> {
-    let mut in_citizen = false;
+    let (mut in_citizen, mut in_plugins) = (false, false);
     for component in path.components() {
         let Component::Normal(part) = component else { return Err(PackError::UnsafePath(path.display().to_string())) };
         let part = part.to_string_lossy();
@@ -546,8 +551,13 @@ pub(crate) fn check_file_name(path: &Path) -> Result<(), PackError> {
             return Err(PackError::UnsafePath(path.display().to_string()));
         }
         in_citizen |= part.eq_ignore_ascii_case("citizen");
+        in_plugins |= part.eq_ignore_ascii_case("plugins");
     }
-    if extension_in(path, BLOCKED) || (in_citizen && extension_in(path, CITIZEN_CODE)) {
+    let blocked = extension_in(path, BLOCKED)
+        || (in_citizen && !extension_in(path, CITIZEN_DATA))
+        // Code FiveM loads (ReShade's dxgi.dll) only where FiveM loads it from.
+        || (!in_plugins && extension_in(path, &PROGRAMS));
+    if blocked {
         return Err(PackError::Blocked(path.display().to_string()));
     }
     Ok(())
@@ -555,7 +565,7 @@ pub(crate) fn check_file_name(path: &Path) -> Result<(), PackError> {
 
 /// A file or folder name Windows stores as written: no trailing dot or space (`setup.exe.` would become
 /// `setup.exe`), no `:` (a hidden stream), no device name, nothing Windows can't have in a name.
-fn plain_name(part: &str) -> bool {
+pub(crate) fn plain_name(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
     !part.is_empty()
         && !part.ends_with(['.', ' '])
@@ -705,12 +715,18 @@ mod tests {
         for blocked in ["mods/help.hta", "mods/go.lnk", "plugins/x.jar", "mods/tweak.reg", "mods/x.PS1"] {
             assert!(matches!(check_relative(blocked), Err(PackError::Blocked(_))), "{blocked}");
         }
-        // Code in FiveM's own folder, even ReShade-style.
-        for code in ["citizen/dxgi.dll", "citizen/common/x.asi", "citizen/scripting/lua/x.lua"] {
+        // Code or pages in FiveM's own folder, even ReShade-style; programs outside plugins.
+        for code in [
+            "citizen/dxgi.dll", "citizen/common/x.asi", "citizen/scripting/lua/x.lua", "citizen/ui/app.html",
+            "citizen/x.json", "citizen/x.wasm", "citizen/noextension", "mods/x.dll", "mods/x.settingcontent-ms",
+            "plugins/x.library-ms", "mods/x.chm",
+        ] {
             assert!(matches!(check_relative(code), Err(PackError::Blocked(_))), "{code}");
         }
         assert!(check_relative("citizen/common/data/visualsettings.dat").is_ok());
+        assert!(check_relative("citizen/common/data/timecycle/w_sunny.xml").is_ok());
         assert!(check_relative("plugins/dxgi.dll").is_ok());
+        assert!(check_relative("plugins/x.asi").is_ok());
         assert!(check_relative("mods/console.rpf").is_ok(), "only the exact device name");
     }
 

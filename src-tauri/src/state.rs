@@ -23,7 +23,6 @@ use uuid::Uuid;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The official backend. Forks and self-hosters build with `FCLIENT_API_URL=https://… cargo tauri build`.
 /// Where the window may open links (the opener's scope in capabilities/default.json allows the same).
 const OPENABLE: [&str; 2] = ["https://fclient.snepcnep.nl/", "https://github.com/SnepCnep/"];
 
@@ -37,9 +36,12 @@ fn openable_link(link: Option<&str>) -> Option<String> {
         None => link.to_string(),
     };
     let clean = !full.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'));
-    (clean && OPENABLE.iter().any(|base| full.starts_with(base))).then_some(full)
+    // Written back unchanged by the URL parser: no `..` (or encoded dots), login or port that would lead elsewhere.
+    let plain = fclient_core::reqwest::Url::parse(&full).is_ok_and(|url| url.as_str() == full && url.username().is_empty() && url.password().is_none() && url.port().is_none());
+    (clean && plain && OPENABLE.iter().any(|base| full.starts_with(base))).then_some(full)
 }
 
+/// The official backend. Forks and self-hosters build with `FCLIENT_API_URL=https://… cargo tauri build`.
 pub fn api_url() -> String {
     if cfg!(debug_assertions) {
         if let Ok(url) = std::env::var("FCLIENT_API_URL") {
@@ -59,7 +61,13 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(data_dir: PathBuf) -> Self {
-        let local: LocalSettings = store::load(&data_dir.join("settings.json"));
+        let mut local: LocalSettings = store::load(&data_dir.join("settings.json"));
+        // A folder off this PC's own drives (hand-edited, or from an older version) is forgotten and searched for again.
+        for folder in [&mut local.fivem_folder, &mut local.enhanced_folder, &mut local.gta_folder, &mut local.gta_enhanced_folder] {
+            if folder.as_deref().is_some_and(|f| !fclient_core::drives::on_this_pc(f)) {
+                *folder = None;
+            }
+        }
         let installs = Installs::detect(local.fivem_folder.as_deref(), local.enhanced_folder.as_deref());
         let games = Games::detect(local.gta_folder.as_deref(), local.gta_enhanced_folder.as_deref(), &installs);
         Self {
@@ -430,7 +438,7 @@ mod tests {
         assert_eq!(openable_link(Some("/changelog")).as_deref(), Some("https://fclient.snepcnep.nl/changelog"));
         assert_eq!(openable_link(Some("https://fclient.snepcnep.nl/faq")).as_deref(), Some("https://fclient.snepcnep.nl/faq"));
         assert_eq!(openable_link(Some("https://github.com/SnepCnep/FClient/releases")).as_deref(), Some("https://github.com/SnepCnep/FClient/releases"));
-        for bad in ["//evil.example/x", "https://evil.example/", "https://fclient.snepcnep.nl.evil.example/", "file:///C:/x.exe", "ms-msdt:/id", "/\\evil", "https://fclient.snepcnep.nl/a b"] {
+        for bad in ["//evil.example/x", "https://evil.example/", "https://fclient.snepcnep.nl.evil.example/", "file:///C:/x.exe", "ms-msdt:/id", "/\\evil", "https://fclient.snepcnep.nl/a b", "https://github.com/SnepCnep/../attacker/repo", "https://github.com/SnepCnep/%2e%2e/attacker", "https://fclient.snepcnep.nl:8443/", "https://user@fclient.snepcnep.nl/"] {
             assert_eq!(openable_link(Some(bad)), None, "{bad}");
         }
         assert_eq!(openable_link(None), None);
