@@ -99,7 +99,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
+          # A version like 2.0.0-beta.1 becomes a pre-release, so GitHub's "latest" (what the website's
+          # Download button follows) stays on the last full version.
+          pre=""
+          case "$VERSION" in *-*) pre="--prerelease" ;; esac
           if ! gh release view "$TAG" > /dev/null 2>&1; then
-            gh release create "$TAG" --draft --verify-tag --generate-notes --title "FClient $VERSION"
+            gh release create "$TAG" --draft $pre --verify-tag --generate-notes --title "FClient $VERSION"
           fi
           gh release upload "$TAG" out/* --clobber
