@@ -1,5 +1,6 @@
 import { useState } from "react";
 import Icon from "../components/Icon";
+import { signInFromOffline } from "../components/Shell";
 import { toast, toastError } from "../components/Toast";
 import { PageHead, Segmented, Toggle } from "../components/ui";
 import { api, getBridge } from "../lib/backend";
@@ -85,6 +86,9 @@ export default function Settings({ snapshot }: { snapshot: Snapshot }) {
         <Toggle label={t.settings.restartOnJoin} hint={t.settings.restartOnJoinHint} checked={local.restartOnJoin} onChange={(restartOnJoin) => setLocal({ restartOnJoin })} />
       </section>
 
+      {/* Privacy and friend notifications only matter with an account (friends). */}
+      {!snapshot.offline && (
+      <>
       <section className="settings-group">
         <h2 className="section-title">{t.settings.privacy}</h2>
         <Toggle label={t.settings.appearOffline} hint={t.settings.appearOfflineHint} checked={synced.appearOffline} onChange={(appearOffline) => setSynced({ appearOffline })} />
@@ -106,6 +110,8 @@ export default function Settings({ snapshot }: { snapshot: Snapshot }) {
         <Toggle label={t.settings.notifyMine} checked={synced.notifyFriendOnMyServers} onChange={(notifyFriendOnMyServers) => setSynced({ notifyFriendOnMyServers })} />
         <Toggle label={t.settings.notifySame} checked={synced.notifyFriendSameServer} onChange={(notifyFriendSameServer) => setSynced({ notifyFriendSameServer })} />
       </section>
+      </>
+      )}
 
       <section className="settings-group">
         <h2 className="section-title">{t.settings.thisPc} <span className="faint normal">· {t.settings.localHint}</span></h2>
@@ -147,13 +153,23 @@ export default function Settings({ snapshot }: { snapshot: Snapshot }) {
 
       <section className="settings-group">
         <h2 className="section-title">{t.settings.account}</h2>
-        <div className="setting">
-          <span className="setting-text">
-            <span>{t.settings.signedInAs(snapshot.me?.username ?? "")}</span>
-            <span className="faint small">{t.settings.syncedHint}</span>
-          </span>
-          <button type="button" className="btn btn-sm" onClick={() => void api.logout().catch(toastError)}><Icon name="logout" size={14} />{t.settings.signOut}</button>
-        </div>
+        {snapshot.offline ? (
+          <div className="setting">
+            <span className="setting-text">
+              <span>{t.offline.settingsLine}</span>
+              <span className="faint small">{t.offline.settingsHint}</span>
+            </span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={signInFromOffline}><Icon name="user" size={14} />{t.offline.signIn}</button>
+          </div>
+        ) : (
+          <div className="setting">
+            <span className="setting-text">
+              <span>{t.settings.signedInAs(snapshot.me?.username ?? "")}</span>
+              <span className="faint small">{t.settings.syncedHint}</span>
+            </span>
+            <button type="button" className="btn btn-sm" onClick={() => void api.logout().catch(toastError)}><Icon name="logout" size={14} />{t.settings.signOut}</button>
+          </div>
+        )}
       </section>
 
       <section className="settings-group">

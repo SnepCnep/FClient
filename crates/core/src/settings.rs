@@ -92,6 +92,8 @@ pub struct LocalSettings {
     pub notify_disconnect: bool,
     /// What you play, in your Discord status (only while you share your activity and don't appear offline).
     pub discord_status: bool,
+    /// FClient is used without an account: servers, playtime and settings stay on this PC (`accounts/offline.json`).
+    pub offline: bool,
 }
 
 impl Default for LocalSettings {
@@ -109,6 +111,7 @@ impl Default for LocalSettings {
             reconnect: crate::fivem::disconnect::ReconnectMode::Off,
             notify_disconnect: true,
             discord_status: true,
+            offline: false,
         }
     }
 }

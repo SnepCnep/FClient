@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { dialog } from "../components/Dialog";
 import Icon from "../components/Icon";
 import Menu from "../components/Menu";
+import { signInFromOffline } from "../components/Shell";
 import { toast, toastError } from "../components/Toast";
 import { Avatar, avatarUrl, Empty, PageHead, Section } from "../components/ui";
 import { api } from "../lib/backend";
@@ -47,6 +48,17 @@ export default function Friends({ snapshot }: { snapshot: Snapshot }) {
         .sort((a, b) => a.username.localeCompare(b.username)),
     }))
     .filter((g) => g.list.length > 0);
+
+  if (snapshot.offline) {
+    return (
+      <div className="page">
+        <PageHead title={t.friends.title} intro={t.friends.intro} />
+        <Empty icon="users" title={t.offline.friendsTitle} text={t.offline.friendsText}>
+          <button type="button" className="btn btn-primary" onClick={signInFromOffline}><Icon name="user" size={16} />{t.offline.signIn}</button>
+        </Empty>
+      </div>
+    );
+  }
 
   return (
     <div className="page">

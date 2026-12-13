@@ -41,8 +41,8 @@ export default function App() {
     document.documentElement.lang = lang;
   }, [lang]);
 
-  // Ctrl+K anywhere opens the palette (when signed in).
-  const signedIn = !!snapshot?.signedIn;
+  // Ctrl+K anywhere opens the palette (in the app, with or without an account).
+  const signedIn = !!snapshot && (snapshot.signedIn || snapshot.offline);
   useEffect(() => {
     if (!signedIn) return;
     const keys = (e: KeyboardEvent) => {
@@ -60,7 +60,7 @@ export default function App() {
   let body;
   if (!snapshot) {
     body = <div className="boot" aria-busy="true" />;
-  } else if (!snapshot.signedIn) {
+  } else if (!snapshot.signedIn && !snapshot.offline) {
     body = (
       <>
         <BareTitleBar />

@@ -129,8 +129,12 @@ export interface Snapshot {
   version: string;
   apiUrl: string;
   signedIn: boolean;
+  /** Used without an account: everything stays on this PC. */
+  offline: boolean;
+  /** On the sign-in screen: what was used without an account, which signing in can bring along. */
+  offlineData: { servers: number; sessions: number } | null;
   me: Me | null;
-  sync: { state: "synced" | "pending" | "syncing" | "offline" | "paused"; message: string | null; pending: number };
+  sync: { state: "synced" | "pending" | "syncing" | "offline" | "paused" | "local"; message: string | null; pending: number };
   notice: string | null;
   fivem: {
     installed: boolean;
@@ -153,6 +157,8 @@ export interface Snapshot {
   reconnect: Rejoin | null;
   /** Full servers watched for a free slot. */
   queue: QueueWatch[];
+  /** A newer FClient, with its release page. */
+  update: { version: string; url: string } | null;
 }
 
 export type DisconnectKind = "crash" | "kick" | "connectionLost" | "ban";

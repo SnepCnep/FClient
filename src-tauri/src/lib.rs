@@ -73,6 +73,8 @@ pub fn run() {
             commands::register,
             commands::login_discord,
             commands::logout,
+            commands::use_offline,
+            commands::leave_offline,
             commands::dismiss_notice,
             commands::launch_fivem,
             commands::join,

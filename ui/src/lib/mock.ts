@@ -166,10 +166,14 @@ const settings: SyncedSettings = {
 const state: Snapshot = {
   version: "2.0.0",
   apiUrl: "https://fclient.snepcnep.nl",
-  signedIn: scene !== "signedout",
-  me: scene === "signedout" ? null : { id: "u-1", username: "SnepCnep", role: "owner", friendKey: "DXBD-M739", avatarVersion: null },
+  signedIn: scene !== "signedout" && scene !== "offline",
+  offline: scene === "offline",
+  offlineData: null,
+  me: scene === "signedout" || scene === "offline" ? null : { id: "u-1", username: "SnepCnep", role: "owner", friendKey: "DXBD-M739", avatarVersion: null },
   sync:
-    scene === "paused"
+    scene === "offline"
+      ? { state: "local", message: null, pending: 0 }
+      : scene === "paused"
       ? { state: "paused", message: "FClient's server doesn't support this version yet. Your playtime is kept on this PC and sent as soon as it does.", pending: 3 }
       : { state: "synced", message: null, pending: 0 },
   notice: null,
@@ -197,6 +201,7 @@ const state: Snapshot = {
   announcement: { id: "a-1", text: "FClient 2.0 is here: a new look, FiveM Enhanced support and graphics packs.", link: "https://fclient.snepcnep.nl/changelog", linkText: "What's new", tone: "release" },
   settings,
   local: { closeToTray: true, startWithWindows: false, fivemFolder: null, enhancedFolder: null, restartOnJoin: true, serverPacks: { [nightshift.id]: "pack-natural", [drift.id]: "none" }, serverProfiles: {}, gtaFolder: null, gtaEnhancedFolder: null, reconnect: "crash", notifyDisconnect: true, discordStatus: true },
+  update: scene === "update" ? { version: "2.0.0-beta.2", url: "https://github.com/SnepCnep/FClient/releases/tag/v2.0.0-beta.2" } : null,
   reconnect: scene === "rejoin" ? { serverId: nightshift.id, serverName: nightshift.name, at: new Date(now().getTime() + 10_000).toISOString(), kind: "crash", detail: "GTA5.exe stopped working" } : null,
   queue: [],
 };
@@ -389,7 +394,7 @@ function policy(pure: number | null, edition: Edition): ModPolicy {
 }
 
 function needSignIn() {
-  if (!state.signedIn) throw new Error("Sign in first.");
+  if (!state.signedIn && !state.offline) throw new Error("Sign in first.");
 }
 
 function findServer(id: string): ServerDoc {
@@ -422,6 +427,9 @@ const commands: Record<string, (args: Record<string, any>) => unknown> = {
     await wait(500);
     if (!username || password.length < 8) throw new Error("Wrong username or password.");
     state.signedIn = true;
+    state.offline = false;
+    state.offlineData = null;
+    state.sync = { state: "synced", message: null, pending: 0 };
     state.me = { id: "u-1", username, role: "user", friendKey: "DXBD-M739", avatarVersion: null };
     emit();
     return clone(state);
@@ -432,6 +440,19 @@ const commands: Record<string, (args: Record<string, any>) => unknown> = {
   async login_discord() {
     await wait(900);
     return commands.login!({ username: "SnepCnep", password: "discord-ok" });
+  },
+  use_offline() {
+    state.offline = true;
+    state.offlineData = null;
+    state.sync = { state: "local", message: null, pending: 0 };
+    emit();
+    return clone(state);
+  },
+  leave_offline() {
+    state.offline = false;
+    state.offlineData = { servers: state.servers.length, sessions: 12 };
+    emit();
+    return clone(state);
   },
   async logout() {
     await wait(300);

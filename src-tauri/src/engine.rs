@@ -3,6 +3,7 @@
 
 use crate::secrets;
 use crate::state::{Inner, Rejoin, Session, Shared, Snapshot, SyncProblem};
+use fclient_core::account::{AccountData, Merged};
 use chrono::Utc;
 use fclient_core::api::ApiError;
 use fclient_core::fivem::disconnect::{Disconnect, DisconnectKind, ReconnectMode};
@@ -22,6 +23,8 @@ const REJOIN_AFTER: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
 /// How often a watched full server is checked, and for how long.
 const QUEUE_EVERY: Duration = Duration::from_secs(20);
 const QUEUE_FOR: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+/// How often GitHub is asked for a newer FClient.
+const UPDATE_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// How old the playing server's status may get while Discord shows it.
 const DISCORD_STATUS_AGE: Duration = Duration::from_secs(120);
 
@@ -59,7 +62,7 @@ async fn tick(app: &AppHandle) {
         let mut changed = inner.fivem != state || inner.game_edition != edition;
         inner.fivem = state;
         inner.game_edition = edition;
-        let enabled = inner.session.is_some() && inner.synced_settings().track_playtime;
+        let enabled = inner.account().is_some() && inner.synced_settings().track_playtime;
         let events = inner.tracker.tick(Utc::now(), game, enabled);
         changed |= inner.apply_tracker_events(events);
 
@@ -75,7 +78,7 @@ async fn tick(app: &AppHandle) {
 
         // Only look at FiveM's history while the game runs, and only read it when the files changed.
         let folder = edition.and_then(|e| inner.installs.get(e)).map(|i| i.history_folder());
-        let watch = game && inner.session.is_some();
+        let watch = game && inner.account().is_some();
         let folder = folder.filter(|f| watch && inner.watcher.as_ref().is_none_or(|w| w.changed(history::last_write(f))));
         (changed, folder, edition)
     };
@@ -119,6 +122,7 @@ async fn tick(app: &AppHandle) {
     changed |= rejoin_when_due(app).await;
     changed |= check_queue(app).await;
     update_discord(app).await;
+    check_for_update(app);
 
     let due = {
         let inner = shared.lock();
@@ -133,6 +137,32 @@ async fn tick(app: &AppHandle) {
     } else if changed {
         emit(app);
     }
+}
+
+/// Looks for a newer FClient at start and then every few hours, in the background (the tick doesn't wait for it).
+fn check_for_update(app: &AppHandle) {
+    {
+        let shared = app.state::<Shared>();
+        let mut inner = shared.lock();
+        if inner.next_update_check > Instant::now() {
+            return;
+        }
+        inner.next_update_check = Instant::now() + UPDATE_EVERY;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let shared = app.state::<Shared>();
+        let Some(update) = fclient_core::update::check(&shared.http, crate::state::VERSION).await else { return };
+        let changed = {
+            let mut inner = shared.lock();
+            let changed = inner.update.as_ref() != Some(&update);
+            inner.update = Some(update);
+            changed
+        };
+        if changed {
+            emit(&app);
+        }
+    });
 }
 
 /// Crashes, kicks, bans and lost connections, from FiveM's log while the game runs and from a fresh crash dump when
@@ -154,7 +184,7 @@ async fn watch_drops(app: &AppHandle) -> bool {
         if let Some(id) = inner.tracker.current().and_then(|s| s.server_id) {
             inner.session_server = Some(id);
         }
-        let wanted = inner.session.is_some() && (inner.local.reconnect != ReconnectMode::Off || inner.local.notify_disconnect);
+        let wanted = inner.account().is_some() && (inner.local.reconnect != ReconnectMode::Off || inner.local.notify_disconnect);
         let folders = inner.session_edition.and_then(|e| inner.installs.get(e)).map(|i| (i.logs_folder(), i.crashes_folder()));
         match (wanted, folders) {
             (true, Some(folders)) => Some((std::mem::take(&mut inner.drops), game, inner.fivem.started_at, folders)),
@@ -297,7 +327,7 @@ async fn update_discord(app: &AppHandle) {
 
 fn discord_wanted(inner: &Inner) -> bool {
     let synced = inner.synced_settings();
-    inner.session.is_some() && inner.local.discord_status && synced.share_activity && !synced.appear_offline && inner.fivem.running
+    inner.account().is_some() && inner.local.discord_status && synced.share_activity && !synced.appear_offline && inner.fivem.running
 }
 
 fn discord_activity(inner: &Inner) -> Option<crate::discord::Activity> {
@@ -374,13 +404,20 @@ pub async fn sync(app: &AppHandle, reason: Reason) {
         match result {
             Ok(response) => {
                 let timing = response.timing;
+                let data_dir = inner.data_dir.clone();
                 let Some(session) = inner.session.as_mut() else { return };
                 for rejected in session.account.apply(&sent, response) {
                     log::warn!("the backend refused a {} ({:?}): {}", rejected.kind, rejected.id, rejected.error);
                 }
+                // Now the account's own servers are known: bring in what was used without an account.
+                let merged = if session.account.bring_offline { bring_offline_in(&data_dir, &mut session.account) } else { None };
                 let after = session.account.friends.clone();
                 inner.scheduler.succeeded(started, Instant::now(), timing);
                 inner.sync_error = None;
+                if let Some(merged) = merged {
+                    inner.notice = merged_notice(merged);
+                    inner.scheduler.trigger(Reason::Change, Instant::now());
+                }
                 inner.save_account();
                 notifications = friend_notifications(&inner, &friends_before, &after);
             }
@@ -443,13 +480,49 @@ fn friend_notifications(inner: &crate::state::Inner, before: &FriendList, after:
     out
 }
 
-/// Signs in with a token from the backend (or the one remembered from last time).
-pub fn sign_in(app: &AppHandle, token: String, me: fclient_core::protocol::Me) {
+/// Brings the offline profile into the account (after the account's first sync) and moves the offline file to a
+/// backup next to it, with everything in it, also playtime too old for the backend. None when there's nothing.
+fn bring_offline_in(data_dir: &std::path::Path, account: &mut AccountData) -> Option<Merged> {
+    account.bring_offline = false;
+    let offline = Inner::load_offline(data_dir)?;
+    let merged = account.merge_offline(&offline, Utc::now());
+    let path = Inner::offline_path(data_dir);
+    let backup = path.with_file_name(format!("offline-{}.json", Utc::now().format("%Y%m%d-%H%M%S")));
+    if let Err(err) = std::fs::rename(&path, &backup) {
+        log::error!("moving the offline profile to {} failed: {err}", backup.display());
+    }
+    Some(merged)
+}
+
+fn merged_notice(merged: Merged) -> Option<String> {
+    if merged.servers == 0 && merged.sessions == 0 && merged.too_old == 0 {
+        return None;
+    }
+    let mut text = "What you did without an account (servers and playtime) is now in your account.".to_string();
+    if merged.too_old > 0 {
+        text.push_str(" Playtime older than 90 days can't be added to an account; it stays in a backup on this PC.");
+    }
+    Some(text)
+}
+
+/// Signs in with a token from the backend (or the one remembered from last time). `bring_offline`: what was used
+/// without an account on this PC comes along (after the first sync).
+pub fn sign_in(app: &AppHandle, token: String, me: fclient_core::protocol::Me, bring_offline: bool) {
     let shared = app.state::<Shared>();
     let mut inner = shared.lock();
+    // Leaving the offline profile: its running session ends there and is saved, so it can come along.
+    if inner.is_offline() {
+        let events = inner.tracker.stop();
+        inner.apply_tracker_events(events);
+        inner.local.offline = false;
+        inner.save_local();
+    }
+    let bring = bring_offline && inner.offline.as_ref().is_some_and(AccountData::has_offline_data);
+    inner.offline = None;
     secrets::save(&token, &me.id);
-    let mut account: fclient_core::account::AccountData = store::load(&crate::state::Inner::account_path(&inner.data_dir, &me.id));
+    let mut account: AccountData = store::load(&Inner::account_path(&inner.data_dir, &me.id));
     account.me = Some(me);
+    account.bring_offline |= bring;
 
     // A session left open by a crash continues (game still running) or is finished now.
     let (tracker, events) = Tracker::resume(account.outbox.open.clone(), inner.fivem.game, Utc::now());
@@ -468,9 +541,49 @@ pub fn sign_in(app: &AppHandle, token: String, me: fclient_core::protocol::Me) {
 pub fn sign_out_locally(inner: &mut crate::state::Inner) {
     secrets::clear();
     inner.session = None;
+    inner.offline = Inner::load_offline(&inner.data_dir);
     inner.tracker = Tracker::default();
     inner.watcher = None;
     inner.scheduler.reset();
+}
+
+/// Uses FClient without an account: the offline profile (or a new one), with a session a crash left open picked up.
+pub fn use_offline(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    let mut inner = shared.lock();
+    if inner.session.is_some() {
+        return;
+    }
+    if inner.offline.is_none() {
+        inner.offline = Some(AccountData::default());
+    }
+    inner.local.offline = true;
+    inner.save_local();
+    let open = inner.offline.as_ref().and_then(|o| o.outbox.open.clone());
+    let (tracker, events) = Tracker::resume(open, inner.fivem.game, Utc::now());
+    inner.tracker = tracker;
+    inner.apply_tracker_events(events);
+    inner.watcher = None;
+    inner.notice = None;
+    inner.sync_error = None;
+    inner.scheduler.reset();
+    inner.save_account();
+}
+
+/// Stops using FClient without an account (to sign in): the running session ends; everything stays on disk.
+pub fn leave_offline(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    let mut inner = shared.lock();
+    if !inner.is_offline() {
+        return;
+    }
+    let events = inner.tracker.stop();
+    inner.apply_tracker_events(events);
+    inner.save_account();
+    inner.local.offline = false;
+    inner.save_local();
+    inner.tracker = Tracker::default();
+    inner.watcher = None;
 }
 
 /// Signs out: ends the running session, sends everything with presence "offline", revokes the token.
@@ -515,7 +628,12 @@ pub async fn quit(app: &AppHandle) {
 
 /// Restores the remembered sign-in at start (no request: the scheduler's start sync does that).
 pub fn restore(app: &AppHandle) {
-    let Some((token, user_id)) = secrets::load() else { return };
+    let Some((token, user_id)) = secrets::load() else {
+        if app.state::<Shared>().lock().local.offline {
+            use_offline(app);
+        }
+        return;
+    };
     let me = {
         let shared = app.state::<Shared>();
         let inner = shared.lock();
@@ -529,7 +647,7 @@ pub fn restore(app: &AppHandle) {
         friend_key: String::new(),
         avatar_version: None,
     });
-    sign_in(app, token, me);
+    sign_in(app, token, me, false);
 }
 
 /// Detects both FiveM clients and both games again (after the user picked a folder, or asked to search again).

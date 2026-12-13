@@ -15,7 +15,9 @@
 - **Servers.** Saves your servers with live player counts from Cfx.re. Servers you join from FiveM's own list are added automatically. Each server remembers whether it runs on FiveM Legacy or Enhanced.
 - **Graphics packs.** Turns visual mods on, switches between them or takes them off in one click. FClient backs up every file a pack replaces and puts it back when you take the pack off. See [docs/graphics-packs.md](docs/graphics-packs.md).
 - **Mods.** Lists every mod in FiveM one by one, so you can turn any of them off without deleting it. NaturalVision Evolved switches on and off as a whole, from your own download (FClient never downloads paid mods). ReShade installs from its own setup file, and FClient points `ReShade.ini` at all your shaders and your preset.
+- **Account optional.** Servers, playtime, graphics packs and mods also work without an account, and then everything stays on your PC. Friends and syncing between PCs need an account. If you sign in later, FClient can bring along what you did without one (playtime from the last 90 days).
 - **Quiet by design.** It runs in the tray and only talks to the server when something changed, so it stays cheap to host. See [docs/sync-protocol.md](docs/sync-protocol.md).
+- **Update notice.** Every 6 hours it checks this repository's release list on GitHub and shows when a newer version is out. It never downloads or installs anything by itself. Betas are offered newer betas and full versions; full versions are offered only full versions.
 
 ## What it never does
 
@@ -53,7 +55,7 @@ cd ui
 bun run dev          # http://localhost:5173
 ```
 
-Opened in a normal browser, the interface uses built-in sample data, so you don't need FiveM, an account or the Rust side. Add `?scene=idle`, `?scene=playing`, `?scene=enhanced` or `?scene=signedout` to the URL to see each situation.
+Opened in a normal browser, the interface uses built-in sample data, so you don't need FiveM, an account or the Rust side. Add `?scene=idle`, `?scene=playing`, `?scene=enhanced`, `?scene=signedout`, `?scene=offline` or `?scene=update` to the URL to see each situation.
 
 ### Settings for development
 

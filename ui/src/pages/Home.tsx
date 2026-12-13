@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import Icon from "../components/Icon";
 import JoinButton from "../components/JoinButton";
+import { signInFromOffline } from "../components/Shell";
 import { Players, ServerArt, ServerIcon } from "../components/Server";
 import { Avatar, avatarUrl } from "../components/ui";
 import { getBridge } from "../lib/backend";
@@ -238,6 +239,14 @@ function ServerCard({ server, status, total, here }: { server: ServerDoc; status
 
 function FriendsPanel({ snapshot }: { snapshot: Snapshot }) {
   const { t, go } = useApp();
+  if (snapshot.offline) {
+    return (
+      <div className="panel panel-empty">
+        <p className="muted">{t.offline.friendsShort}</p>
+        <button type="button" className="btn" onClick={signInFromOffline}><Icon name="user" size={16} />{t.offline.signIn}</button>
+      </div>
+    );
+  }
   const order = { playing: 0, online: 1, idle: 2, offline: 3 } as const;
   const around = snapshot.friends.friends
     .filter((f) => f.presence.state !== "offline")

@@ -59,9 +59,13 @@ export const api = {
   getState: () => call<Snapshot>("get_state"),
   setWindowVisible: (visible: boolean) => call<void>("set_window_visible", { visible }),
 
-  login: (username: string, password: string) => call<Snapshot>("login", { username, password }),
-  register: (username: string, password: string) => call<Snapshot>("register", { username, password }),
-  loginDiscord: () => call<Snapshot>("login_discord"),
+  /** `bringOffline`: what was used without an account on this PC comes into the account. */
+  login: (username: string, password: string, bringOffline = false) => call<Snapshot>("login", { username, password, bringOffline }),
+  register: (username: string, password: string, bringOffline = false) => call<Snapshot>("register", { username, password, bringOffline }),
+  loginDiscord: (bringOffline = false) => call<Snapshot>("login_discord", { bringOffline }),
+  /** Use FClient without an account, or go back to the sign-in screen from there. */
+  useOffline: () => call<Snapshot>("use_offline"),
+  leaveOffline: () => call<Snapshot>("leave_offline"),
   logout: () => call<void>("logout"),
   dismissNotice: () => call<void>("dismiss_notice"),
 

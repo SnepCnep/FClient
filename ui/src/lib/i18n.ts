@@ -23,6 +23,8 @@ const en = {
   nav: { home: "Home", browse: "Browse servers", servers: "My servers", friends: "Friends", playtime: "Playtime", packs: "Graphics packs", mods: "Mods", profiles: "Game settings", tools: "Tools", settings: "Settings" },
   navGroups: { play: "Play", game: "Your game" },
   shell: {
+    update: (version: string) => `FClient ${version} is out`,
+    updateHint: "Opens the download page on GitHub",
     search: "Search servers, friends and pages",
     account: "Account",
     copyKey: "Copy friend key",
@@ -63,6 +65,7 @@ const en = {
     syncing: "Syncing…",
     offline: "Offline, retrying",
     paused: "Sync paused",
+    local: "On this PC only",
   },
   live: {
     notFound: "FiveM wasn't found",
@@ -484,6 +487,16 @@ const en = {
     total: (size: string) => `${size} in total`,
     notFound: "FiveM wasn't found. Choose its folder in Settings.",
   },
+  offline: {
+    name: "No account",
+    signIn: "Sign in",
+    signInHint: "What you did here can come along",
+    friendsTitle: "Friends need an account",
+    friendsText: "Sign in to add friends, see who's playing and join them. Your servers and playtime from this PC can come along.",
+    friendsShort: "Friends need an account.",
+    settingsLine: "You're using FClient without an account",
+    settingsHint: "Your servers, playtime and settings stay on this PC. Sign in to have them on every PC and to add friends.",
+  },
   signIn: {
     title: "Sign in to FClient",
     subtitle: "Your playtime, friends and servers on every PC.",
@@ -498,6 +511,11 @@ const en = {
     discord: "Continue with Discord",
     waitingDiscord: "Finish signing in in your browser…",
     or: "or",
+    useOffline: "Use without an account",
+    continueOffline: "Continue without an account",
+    offlineHint: "Servers, playtime, graphics packs and mods work without one. Friends and syncing between PCs need an account; you can sign in any time.",
+    bringOffline: (servers: number, sessions: number) =>
+      `Bring along what I did without an account (${servers === 1 ? "1 server" : `${servers} servers`}, ${sessions === 1 ? "1 play session" : `${sessions} play sessions`})`,
   },
 };
 
@@ -524,6 +542,8 @@ const nl: Strings = {
   nav: { home: "Home", browse: "Servers zoeken", servers: "Mijn servers", friends: "Vrienden", playtime: "Speeltijd", packs: "Graphics packs", mods: "Mods", profiles: "Game-instellingen", tools: "Tools", settings: "Instellingen" },
   navGroups: { play: "Spelen", game: "Jouw game" },
   shell: {
+    update: (version: string) => `FClient ${version} is uit`,
+    updateHint: "Opent de downloadpagina op GitHub",
     search: "Zoek servers, vrienden en pagina's",
     account: "Account",
     copyKey: "Vriendcode kopiëren",
@@ -564,6 +584,7 @@ const nl: Strings = {
     syncing: "Synchroniseren…",
     offline: "Offline, probeert opnieuw",
     paused: "Synchronisatie gepauzeerd",
+    local: "Alleen op deze pc",
   },
   live: {
     notFound: "FiveM niet gevonden",
@@ -985,6 +1006,16 @@ const nl: Strings = {
     total: (size: string) => `${size} in totaal`,
     notFound: "FiveM is niet gevonden. Kies de map bij Instellingen.",
   },
+  offline: {
+    name: "Geen account",
+    signIn: "Inloggen",
+    signInHint: "Wat je hier deed kan mee",
+    friendsTitle: "Voor vrienden heb je een account nodig",
+    friendsText: "Log in om vrienden toe te voegen, te zien wie er speelt en bij ze te joinen. Je servers en speeltijd van deze pc kunnen mee.",
+    friendsShort: "Voor vrienden heb je een account nodig.",
+    settingsLine: "Je gebruikt FClient zonder account",
+    settingsHint: "Je servers, speeltijd en instellingen blijven op deze pc. Log in om ze op elke pc te hebben en om vrienden toe te voegen.",
+  },
   signIn: {
     title: "Inloggen bij FClient",
     subtitle: "Je speeltijd, vrienden en servers op elke pc.",
@@ -999,6 +1030,11 @@ const nl: Strings = {
     discord: "Doorgaan met Discord",
     waitingDiscord: "Rond het inloggen af in je browser…",
     or: "of",
+    useOffline: "Gebruiken zonder account",
+    continueOffline: "Verder zonder account",
+    offlineHint: "Servers, speeltijd, graphics packs en mods werken zonder. Voor vrienden en synchroniseren tussen pc's heb je een account nodig; je kunt altijd later inloggen.",
+    bringOffline: (servers: number, sessions: number) =>
+      `Neem mee wat ik zonder account deed (${servers === 1 ? "1 server" : `${servers} servers`}, ${sessions === 1 ? "1 speelsessie" : `${sessions} speelsessies`})`,
   },
 };
 

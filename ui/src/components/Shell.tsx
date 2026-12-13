@@ -6,7 +6,7 @@ import { api, getBridge } from "../lib/backend";
 import { useApp, type Page } from "../lib/context";
 import { timer } from "../lib/format";
 import { useServerStatus } from "../lib/status";
-import { useTick } from "../lib/store";
+import { acceptSnapshot, useTick } from "../lib/store";
 import type { Edition, Snapshot } from "../lib/types";
 import Icon, { type IconName } from "./Icon";
 import Menu from "./Menu";
@@ -80,15 +80,60 @@ export function Sidebar({ snapshot }: { snapshot: Snapshot }) {
         <ul>{GAME.map(item)}</ul>
       </nav>
       <ul className="nav nav-bottom">{item({ page: "settings", icon: "gear" })}</ul>
+      {snapshot.update && <UpdateNote version={snapshot.update.version} url={snapshot.update.url} />}
       <AccountCard snapshot={snapshot} />
     </aside>
   );
+}
+
+/** A newer FClient: opens its release page on GitHub (nothing is downloaded by itself). */
+function UpdateNote({ version, url }: { version: string; url: string }) {
+  const { t } = useApp();
+  return (
+    <button type="button" className="update-note" title={t.shell.updateHint} onClick={() => void getBridge().then((b) => b.openUrl(url)).catch(toastError)}>
+      <Icon name="download" size={15} />
+      <span>{t.shell.update(version)}</span>
+    </button>
+  );
+}
+
+/** Back to the sign-in screen from using FClient without an account. */
+export function signInFromOffline() {
+  void api.leaveOffline().then(acceptSnapshot).catch(toastError);
 }
 
 function AccountCard({ snapshot }: { snapshot: Snapshot }) {
   const { t, go } = useApp();
   const me = snapshot.me;
   const sync = snapshot.sync;
+  if (snapshot.offline) {
+    return (
+      <div className="account">
+        <Menu
+          label={t.shell.account}
+          up
+          className="account-menu"
+          trigger={
+            <>
+              <Avatar name="?" size={32} />
+              <span className="account-text">
+                <strong>{t.offline.name}</strong>
+                <span className="sync sync-local">
+                  <span className="dot" aria-hidden />
+                  {t.sync.local}
+                </span>
+              </span>
+              <Icon name="down" size={14} className="account-chevron" />
+            </>
+          }
+          items={[
+            { label: t.offline.signIn, hint: t.offline.signInHint, icon: "user", onSelect: signInFromOffline },
+            { label: t.nav.settings, icon: "gear", onSelect: () => go("settings") },
+          ]}
+        />
+      </div>
+    );
+  }
   if (!me) return null;
   const syncText = sync.state === "syncing" ? t.sync.syncing : sync.state === "offline" ? t.sync.offline : sync.state === "paused" ? t.sync.paused : sync.state === "pending" ? t.sync.pending(sync.pending) : t.sync.synced;
   const presence = snapshot.settings.appearOffline ? "offline" : snapshot.fivem.game ? "playing" : "online";

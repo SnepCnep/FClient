@@ -57,24 +57,24 @@ pub fn set_window_visible(app: AppHandle, shared: State<Shared>, visible: bool) 
 // ---------- account ----------
 
 #[tauri::command]
-pub async fn login(app: AppHandle, shared: State<'_, Shared>, username: String, password: String) -> Result<Snapshot> {
+pub async fn login(app: AppHandle, shared: State<'_, Shared>, username: String, password: String, bring_offline: Option<bool>) -> Result<Snapshot> {
     let result = shared.api.login(username.trim(), &password).await.map_err(err)?;
-    engine::sign_in(&app, result.token, result.user);
+    engine::sign_in(&app, result.token, result.user, bring_offline.unwrap_or(false));
     engine::emit(&app);
     Ok(shared.lock().snapshot())
 }
 
 #[tauri::command]
-pub async fn register(app: AppHandle, shared: State<'_, Shared>, username: String, password: String) -> Result<Snapshot> {
+pub async fn register(app: AppHandle, shared: State<'_, Shared>, username: String, password: String, bring_offline: Option<bool>) -> Result<Snapshot> {
     let result = shared.api.register(username.trim(), &password).await.map_err(err)?;
-    engine::sign_in(&app, result.token, result.user);
+    engine::sign_in(&app, result.token, result.user, bring_offline.unwrap_or(false));
     engine::emit(&app);
     Ok(shared.lock().snapshot())
 }
 
 /// Opens Discord in the browser and waits (up to 5 minutes) until the sign-in finished there.
 #[tauri::command]
-pub async fn login_discord(app: AppHandle, shared: State<'_, Shared>) -> Result<Snapshot> {
+pub async fn login_discord(app: AppHandle, shared: State<'_, Shared>, bring_offline: Option<bool>) -> Result<Snapshot> {
     const TOO_LONG: &str = "The Discord sign-in took too long. Try again.";
     let loopback = Loopback::bind().await.map_err(err)?;
     let start = shared.api.discord_start(loopback.port).await.map_err(err)?;
@@ -112,12 +112,28 @@ pub async fn login_discord(app: AppHandle, shared: State<'_, Shared>) -> Result<
     };
     match shared.api.discord_poll(&start, Some(&code)).await.map_err(err)? {
         DiscordPoll::Done(result) => {
-            engine::sign_in(&app, result.token, result.user);
+            engine::sign_in(&app, result.token, result.user, bring_offline.unwrap_or(false));
             engine::emit(&app);
             Ok(shared.lock().snapshot())
         }
         DiscordPoll::Pending => Err("The Discord sign-in didn't finish. Try again.".into()),
     }
+}
+
+/// Uses FClient without an account: servers, playtime and settings stay on this PC.
+#[tauri::command]
+pub fn use_offline(app: AppHandle, shared: State<Shared>) -> Snapshot {
+    engine::use_offline(&app);
+    engine::emit(&app);
+    shared.lock().snapshot()
+}
+
+/// Back to the sign-in screen from using FClient without an account (nothing is lost).
+#[tauri::command]
+pub fn leave_offline(app: AppHandle, shared: State<Shared>) -> Snapshot {
+    engine::leave_offline(&app);
+    engine::emit(&app);
+    shared.lock().snapshot()
 }
 
 #[tauri::command]
@@ -485,7 +501,9 @@ pub fn set_settings(app: AppHandle, shared: State<Shared>, settings: SyncedSetti
         inner.save_account();
         inner.scheduler.trigger(Reason::Change, Instant::now());
     }
-    inner.local = local;
+    // Using FClient with or without an account isn't a setting the settings page changes.
+    let offline = inner.local.offline;
+    inner.local = LocalSettings { offline, ..local };
     inner.save_local();
     let start_with_windows = inner.local.start_with_windows;
     drop(inner);

@@ -68,6 +68,7 @@ impl Shared {
                 *folder = None;
             }
         }
+        let offline = Inner::load_offline(&data_dir);
         let installs = Installs::detect(local.fivem_folder.as_deref(), local.enhanced_folder.as_deref());
         let games = Games::detect(local.gta_folder.as_deref(), local.gta_enhanced_folder.as_deref(), &installs);
         Self {
@@ -75,6 +76,7 @@ impl Shared {
                 data_dir,
                 local,
                 session: None,
+                offline,
                 tracker: Tracker::default(),
                 watcher: None,
                 fivem: FiveMState::default(),
@@ -98,6 +100,8 @@ impl Shared {
                 statuses: HashMap::new(),
                 last_checkpoint: Instant::now(),
                 quitting: false,
+                update: None,
+                next_update_check: Instant::now(),
             }),
             api: Api::new(&api_url(), VERSION),
             http: fclient_core::cfx::client(),
@@ -120,6 +124,9 @@ pub struct Inner {
     pub data_dir: PathBuf,
     pub local: LocalSettings,
     pub session: Option<Session>,
+    /// What was used without an account on this PC (`accounts/offline.json`), while signed out. In use when
+    /// `local.offline` is on; otherwise kept to offer bringing it into an account at sign-in.
+    pub offline: Option<AccountData>,
     pub tracker: Tracker,
     pub watcher: Option<HistoryWatcher>,
     pub fivem: FiveMState,
@@ -155,15 +162,41 @@ pub struct Inner {
     pub statuses: HashMap<String, (Instant, ServerStatus)>,
     pub last_checkpoint: Instant,
     pub quitting: bool,
+    /// A newer FClient on GitHub, if one was found.
+    pub update: Option<fclient_core::update::Update>,
+    pub next_update_check: Instant,
 }
 
 impl Inner {
+    /// The signed-in account's data, or the offline profile while FClient is used without an account.
     pub fn account(&self) -> Option<&AccountData> {
-        self.session.as_ref().map(|s| &s.account)
+        match &self.session {
+            Some(session) => Some(&session.account),
+            None => self.offline.as_ref().filter(|_| self.local.offline),
+        }
     }
 
     pub fn account_mut(&mut self) -> Option<&mut AccountData> {
-        self.session.as_mut().map(|s| &mut s.account)
+        match &mut self.session {
+            Some(session) => Some(&mut session.account),
+            None if self.local.offline => self.offline.as_mut(),
+            None => None,
+        }
+    }
+
+    /// Used without an account right now.
+    pub fn is_offline(&self) -> bool {
+        self.session.is_none() && self.local.offline
+    }
+
+    pub fn offline_path(data_dir: &Path) -> PathBuf {
+        data_dir.join("accounts").join("offline.json")
+    }
+
+    /// The offline profile on disk, if there is one.
+    pub fn load_offline(data_dir: &Path) -> Option<AccountData> {
+        let path = Self::offline_path(data_dir);
+        path.is_file().then(|| store::load(&path))
     }
 
     pub fn synced_settings(&self) -> SyncedSettings {
@@ -175,9 +208,16 @@ impl Inner {
         data_dir.join("accounts").join(format!("{safe}.json"))
     }
 
-    /// Writes the account (data + outbox) to disk.
+    /// Writes the account (data + outbox), or the offline profile while in use, to disk.
     pub fn save_account(&self) {
-        let Some(session) = &self.session else { return };
+        let Some(session) = &self.session else {
+            if let Some(offline) = self.offline.as_ref().filter(|_| self.local.offline) {
+                if let Err(err) = store::save(&Self::offline_path(&self.data_dir), offline) {
+                    log::error!("saving the offline profile failed: {err}");
+                }
+            }
+            return;
+        };
         let Some(me) = &session.account.me else { return };
         if let Err(err) = store::save(&Self::account_path(&self.data_dir, &me.id), &session.account) {
             log::error!("saving the account failed: {err}");
@@ -244,7 +284,9 @@ impl Inner {
             started_at: s.started_at,
         });
         let pending = account.map(|a| a.outbox.sessions.len() + a.outbox.servers.len() + usize::from(a.outbox.settings.is_some())).unwrap_or(0);
-        let state = if self.syncing {
+        let state = if self.is_offline() {
+            "local"
+        } else if self.syncing {
             "syncing"
         } else if let Some(problem) = &self.sync_error {
             if problem.temporary {
@@ -261,6 +303,15 @@ impl Inner {
             version: VERSION,
             api_url: api_url().trim_end_matches('/').to_string(),
             signed_in: self.session.is_some(),
+            offline: self.is_offline(),
+            offline_data: self
+                .offline
+                .as_ref()
+                .filter(|o| self.session.is_none() && !self.local.offline && o.has_offline_data())
+                .map(|o| OfflineData {
+                    servers: o.servers.iter().filter(|s| !s.removed).count(),
+                    sessions: o.outbox.sessions.len() + usize::from(o.outbox.open.is_some()),
+                }),
             me: account.and_then(|a| a.me.clone()),
             sync: SyncInfo { state, message: self.sync_error.as_ref().map(|p| p.message.clone()), pending },
             notice: self.notice.clone(),
@@ -285,6 +336,7 @@ impl Inner {
             local: self.local.clone(),
             reconnect: self.reconnect.clone(),
             queue: self.queue.clone(),
+            update: self.update.clone(),
         }
     }
 
@@ -348,6 +400,10 @@ pub struct Snapshot {
     pub version: &'static str,
     pub api_url: String,
     pub signed_in: bool,
+    /// Used without an account: everything stays on this PC.
+    pub offline: bool,
+    /// On the sign-in screen: what was used without an account, which signing in can bring along.
+    pub offline_data: Option<OfflineData>,
     pub me: Option<Me>,
     pub sync: SyncInfo,
     pub notice: Option<String>,
@@ -363,6 +419,15 @@ pub struct Snapshot {
     pub reconnect: Option<Rejoin>,
     /// Full servers watched for a free slot.
     pub queue: Vec<QueueWatch>,
+    /// A newer FClient (shown with a link to its release page).
+    pub update: Option<fclient_core::update::Update>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineData {
+    pub servers: usize,
+    pub sessions: usize,
 }
 
 /// An automatic rejoin, shown with a countdown and a Cancel button.
@@ -391,7 +456,7 @@ pub struct QueueWatch {
 #[serde(rename_all = "camelCase")]
 pub struct SyncInfo {
     /// "synced", "pending" (changes waiting), "syncing", "offline" (retried soon), "paused" (the server refused; retried
-    /// in 10 minutes, `message` says why).
+    /// in 10 minutes, `message` says why), "local" (used without an account: nothing is synced).
     pub state: &'static str,
     pub message: Option<String>,
     pub pending: usize,

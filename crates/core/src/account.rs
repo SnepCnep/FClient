@@ -16,6 +16,8 @@ use uuid::Uuid;
 pub const SESSIONS_PER_SYNC: usize = 100;
 /// At most this many servers per sync (the backend accepts 100).
 pub const SERVERS_PER_SYNC: usize = 100;
+/// Playtime used without an account that's brought into an account: the backend refuses sessions older than 90 days.
+pub const OFFLINE_SESSION_DAYS: i64 = 89;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,6 +33,20 @@ pub struct AccountData {
     pub announcement: Option<Announcement>,
     pub timing: Timing,
     pub outbox: Outbox,
+    /// After the next successful sync (when the account's own servers are known), bring in what was used without an
+    /// account on this PC. Kept on disk, so it survives a restart before that sync.
+    pub bring_offline: bool,
+}
+
+/// What [`AccountData::merge_offline`] brought in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Merged {
+    /// Servers the account didn't have yet.
+    pub servers: usize,
+    pub sessions: usize,
+    /// Sessions older than the backend takes (they stay in the offline file's backup).
+    pub too_old: usize,
+    pub settings: bool,
 }
 
 /// Changes waiting for the backend. Each change has a generation number, so an edit made while a sync was in flight
@@ -194,6 +210,51 @@ impl AccountData {
         self.me = Some(me);
         self.timing = timing;
         rejected
+    }
+
+    // ---------- used without an account ----------
+
+    /// Something worth bringing into an account: servers or playtime.
+    pub fn has_offline_data(&self) -> bool {
+        self.servers.iter().any(|s| !s.removed) || !self.outbox.sessions.is_empty() || self.outbox.open.is_some()
+    }
+
+    /// Adds what was used without an account to this account's outbox, so the next syncs upload it. A server the
+    /// account already has (same address) isn't added twice: its playtime goes to the account's copy. The offline
+    /// settings are taken only when the account has none of its own yet.
+    pub fn merge_offline(&mut self, offline: &AccountData, now: DateTime<Utc>) -> Merged {
+        let mut merged = Merged::default();
+        let mut ids: HashMap<Uuid, Uuid> = HashMap::new();
+        for server in &offline.servers {
+            match self.server_by_address(&server.address).cloned() {
+                Some(existing) => {
+                    ids.insert(server.id, existing.id);
+                    if existing.removed && !server.removed {
+                        self.put_server(ServerDoc { removed: false, ..existing });
+                    }
+                }
+                None => {
+                    ids.insert(server.id, server.id);
+                    self.put_server(server.clone());
+                    merged.servers += usize::from(!server.removed);
+                }
+            }
+        }
+        let oldest = now - chrono::Duration::days(OFFLINE_SESSION_DAYS);
+        for session in offline.outbox.sessions.iter().chain(offline.outbox.open.iter()) {
+            if session.started_at < oldest {
+                merged.too_old += 1;
+                continue;
+            }
+            let server_id = session.server_id.map(|id| ids.get(&id).copied().unwrap_or(id));
+            self.finish_session(Session { server_id, ..session.clone() });
+            merged.sessions += 1;
+        }
+        if self.settings.is_empty() && self.outbox.settings.is_none() && !offline.settings.is_empty() {
+            self.set_settings(offline.settings.clone());
+            merged.settings = true;
+        }
+        merged
     }
 
     // ---------- what the UI shows ----------
@@ -391,6 +452,49 @@ mod tests {
         assert_eq!(view.totals, vec![Total { server_id: Some(server), seconds: 3600, sessions: 2, last_played_at: Some(t(70)) }]);
         assert_eq!(view.days.len(), 14);
         assert_eq!(view.days.iter().map(|d| d.seconds).sum::<i64>(), 3600);
+    }
+
+    #[test]
+    fn offline_use_is_brought_into_an_account_once_per_server() {
+        let now = t(0) + Duration::days(200);
+        let mut offline = AccountData::default();
+        let shared = new_server("abc123", Some("Example RP"), false, t(0)).unwrap();
+        let fresh = new_server("xyz789", Some("New RP"), false, t(0)).unwrap();
+        offline.put_server(shared.clone());
+        offline.put_server(fresh.clone());
+        let recent = Session { id: Uuid::new_v4(), server_id: Some(shared.id), started_at: now - Duration::days(3), ended_at: now - Duration::days(3) + Duration::hours(2) };
+        let on_fresh = Session { id: Uuid::new_v4(), server_id: Some(fresh.id), started_at: now - Duration::days(1), ended_at: now - Duration::days(1) + Duration::hours(1) };
+        let ancient = Session { id: Uuid::new_v4(), server_id: Some(shared.id), started_at: now - Duration::days(120), ended_at: now - Duration::days(120) + Duration::hours(1) };
+        for s in [&recent, &on_fresh, &ancient] {
+            offline.finish_session(s.clone());
+        }
+        let mut theme = Map::new();
+        theme.insert("theme".into(), "light".into());
+        offline.set_settings(theme.clone());
+        assert!(offline.has_offline_data());
+
+        // The account already saved the same server (its own id) and has settings of its own.
+        let mut account = AccountData::default();
+        let mine = new_server("abc123", Some("Example RP"), false, t(0)).unwrap();
+        account.servers.push(mine.clone());
+        let mut dark = Map::new();
+        dark.insert("theme".into(), "dark".into());
+        account.settings = dark.clone();
+
+        let merged = account.merge_offline(&offline, now);
+        assert_eq!(merged, Merged { servers: 1, sessions: 2, too_old: 1, settings: false });
+        assert_eq!(account.servers.len(), 2, "the shared server has no second copy");
+        let sent: Vec<_> = account.outbox.sessions.iter().map(|s| (s.id, s.server_id)).collect();
+        assert_eq!(sent, vec![(recent.id, Some(mine.id)), (on_fresh.id, Some(fresh.id))]);
+        assert!(account.outbox.servers.contains_key(&fresh.id));
+        assert_eq!(account.settings, dark, "the account's own settings win");
+
+        // A brand-new account takes the offline settings.
+        let mut new_account = AccountData::default();
+        assert!(new_account.merge_offline(&offline, now).settings);
+        assert_eq!(new_account.settings, theme);
+        assert!(new_account.outbox.settings.is_some());
+        assert!(!AccountData::default().has_offline_data());
     }
 
     #[test]
