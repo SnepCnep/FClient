@@ -371,6 +371,8 @@ export interface ReShadeState {
   effects: number;
   /** ReShade.ini points at every shader folder and a preset. */
   connected: boolean;
+  /** ReShade's "full add-on support" build, made for single-player games. */
+  fullAddons: boolean;
   /** Effects the active preset uses that aren't installed. */
   missing: string[];
 }

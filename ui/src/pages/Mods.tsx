@@ -143,7 +143,7 @@ export default function Mods({ snapshot }: { snapshot: Snapshot }) {
 
             <section className="panel panel-pad tool-card">
               <div className="tool-head">
-                <span className={`tool-icon${reshade.installed && (!reshade.connected || reshade.missing.length) ? " is-warn" : ""}`}><Icon name="wand" size={18} /></span>
+                <span className={`tool-icon${reshade.installed && (!reshade.connected || reshade.missing.length || reshade.fullAddons) ? " is-warn" : ""}`}><Icon name="wand" size={18} /></span>
                 <div>
                   <h2 className="section-title">{t.mods.reshade}</h2>
                   <p className="muted small">
@@ -185,6 +185,9 @@ export default function Mods({ snapshot }: { snapshot: Snapshot }) {
                       <span className="faint small">{t.mods.noPresets}</span>
                     )}
                   </label>
+                  {reshade.fullAddons && (
+                    <p className="notice notice-warn small"><Icon name="alert" size={16} /><span>{t.mods.fullAddons}</span></p>
+                  )}
                   {reshade.missing.length > 0 && (
                     <p className="notice notice-warn small"><Icon name="alert" size={16} /><span>{t.mods.missing(reshade.missing.join(", "))}</span></p>
                   )}

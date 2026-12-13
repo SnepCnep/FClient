@@ -357,6 +357,21 @@ pub struct ReShade {
     pub connected: bool,
     /// Effects the active preset uses that aren't in `plugins`.
     pub missing: Vec<String>,
+    /// The "full add-on support" build, which ReShade makes for single-player games (its add-ons can run any code).
+    /// FiveM should use the regular build.
+    pub full_addons: bool,
+}
+
+/// Marks of ReShade's two builds: the regular one says its add-on support is limited; the add-on build loads modules.
+const LIMITED_ADDONS: &[u8] = b"only limited add-on functionality";
+const LOADS_ADDONS: &[u8] = b"Loading add-on module";
+
+/// Whether `dll` is ReShade's full add-on build. Unknown or unreadable files count as the regular build.
+fn has_full_addons(dll: &Path) -> bool {
+    let small = fs::metadata(dll).is_ok_and(|m| m.len() <= 64 * 1024 * 1024);
+    let Some(bytes) = small.then(|| fs::read(dll).ok()).flatten() else { return false };
+    let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    contains(LOADS_ADDONS) && !contains(LIMITED_ADDONS)
 }
 
 /// What `plugins` holds for ReShade.
@@ -525,6 +540,7 @@ pub fn reshade(app: &Path) -> ReShade {
         missing: active.as_deref().map(|p| missing_effects(p, &scan.effects)).unwrap_or_default(),
         active_preset: active.as_deref().map(|p| relative_name(&plugins, p)),
         effects: scan.effects.len(),
+        full_addons: has_full_addons(&plugins.join(if on { RESHADE_DLL } else { RESHADE_OFF })),
     }
 }
 
@@ -1150,5 +1166,34 @@ mod tests {
         for bad in ["Shaders/a.dll:x.png", "Shaders/x.fx.", "Textures/nul.png", "evil:stream.ini"] {
             assert!(part_of(Path::new(bad)).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn tells_reshades_add_on_build_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("FiveM.app");
+        let with = |marks: &[&[u8]]| {
+            let mut bytes = dll(true);
+            for mark in marks {
+                bytes.extend_from_slice(b"\0junk\0");
+                bytes.extend_from_slice(mark);
+            }
+            bytes
+        };
+        // Both marks are in ReShade 6.8.0 (checked against the official downloads).
+        let regular = with(&[b"Skipped loading add-on from '%s' because this build of ReShade has only limited add-on functionality."]);
+        let full = with(&[b"Loading add-on module \"%s\" ..."]);
+
+        fs::create_dir_all(app.join("plugins")).unwrap();
+        fs::write(app.join("plugins/dxgi.dll"), &regular).unwrap();
+        assert!(!reshade(&app).full_addons);
+        fs::write(app.join("plugins/dxgi.dll"), &full).unwrap();
+        assert!(reshade(&app).full_addons);
+        // Also while it's switched off.
+        fs::rename(app.join("plugins/dxgi.dll"), app.join("plugins/dxgi.dll.off")).unwrap();
+        assert!(reshade(&app).full_addons);
+        // Something else (or a future build without either mark) gets no warning.
+        fs::write(app.join("plugins/dxgi.dll.off"), dll(true)).unwrap();
+        assert!(!reshade(&app).full_addons);
     }
 }

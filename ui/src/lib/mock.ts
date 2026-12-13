@@ -232,7 +232,7 @@ let modItems: ModItem[] = [
   mod("plugins", "NVE", true, 64, 31_000_000, { nve: true }),
 ];
 const reshadeMock: ReShadeState = {
-  installed: true, enabled: true, version: "6.4.1.2011", presets: ["Cinematic.ini", "NVE/NVE ReShade Preset.ini"], activePreset: null, effects: 46, connected: false, missing: [],
+  installed: true, enabled: true, version: "6.4.1.2011", presets: ["Cinematic.ini", "NVE/NVE ReShade Preset.ini"], activePreset: null, effects: 46, connected: false, missing: [], fullAddons: false,
 };
 
 function modsState(): ModsState {

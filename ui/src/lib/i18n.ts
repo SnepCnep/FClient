@@ -271,6 +271,7 @@ const en = {
     noPresets: "No presets yet. They come with NVE and other ReShade packs.",
     effects: (n: number) => (n === 1 ? "1 effect" : `${n} effects`),
     missing: (list: string) => `This preset uses effects that aren't installed: ${list}. Add the shaders it needs, then connect again.`,
+    fullAddons: "This is ReShade with full add-on support, which ReShade makes for single-player games: its add-ons can run any code. For FiveM, install the regular setup (ReShade_Setup_….exe, not the one ending in _Addon).",
     connectedTo: (preset: string | null, folders: number) =>
       `ReShade connected${preset ? ` to ${preset}` : ""} with ${folders === 1 ? "1 shader folder" : `${folders} shader folders`}.`,
     reshadeInstalled: "ReShade installed and turned on.",
@@ -771,6 +772,7 @@ const nl: Strings = {
     noPresets: "Nog geen presets. Ze komen mee met NVE en andere ReShade-packs.",
     effects: (n: number) => (n === 1 ? "1 effect" : `${n} effecten`),
     missing: (list: string) => `Deze preset gebruikt effecten die niet geïnstalleerd zijn: ${list}. Voeg de shaders toe die hij nodig heeft en verbind opnieuw.`,
+    fullAddons: "Dit is ReShade met volledige add-on-ondersteuning. ReShade maakt die voor singleplayer-games: de add-ons kunnen elke code uitvoeren. Installeer voor FiveM de gewone setup (ReShade_Setup_….exe, niet die op _Addon eindigt).",
     connectedTo: (preset: string | null, folders: number) =>
       `ReShade verbonden${preset ? ` met ${preset}` : ""} en ${folders === 1 ? "1 shadermap" : `${folders} shadermappen`}.`,
     reshadeInstalled: "ReShade geïnstalleerd en aangezet.",
