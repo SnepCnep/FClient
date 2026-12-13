@@ -31,6 +31,23 @@ fn is_network_drive(letter: u8) -> bool {
     unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
 }
 
+/// Free bytes on the drive holding `dir` (which must exist), for this user; None when Windows can't say.
+#[cfg(windows)]
+pub fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0u64;
+    // SAFETY: a NUL-terminated UTF-16 path and a valid out pointer; the other two outputs are optional.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(windows))]
+pub fn free_space(_dir: &Path) -> Option<u64> {
+    None
+}
+
 #[cfg(not(windows))]
 pub fn on_this_pc(path: &Path) -> bool {
     path.is_absolute() && path.components().all(|c| !matches!(c, Component::ParentDir))
@@ -48,5 +65,12 @@ mod tests {
         for bad in [r"\\server\share\FiveM", r"\\?\UNC\server\share\FiveM", r"FiveM", r"C:FiveM", r"C:\Games\..\Windows", r"\Games"] {
             assert!(!on_this_pc(Path::new(bad)), "{bad}");
         }
+    }
+
+    #[test]
+    fn free_space_of_a_real_folder() {
+        let dir = std::env::temp_dir();
+        assert!(free_space(&dir).is_some_and(|free| free > 0));
+        assert_eq!(free_space(Path::new(r"C:\does\not\exist\fclient")), None);
     }
 }

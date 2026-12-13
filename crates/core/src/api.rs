@@ -5,6 +5,12 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use std::time::Duration;
 
+#[derive(Deserialize)]
+struct RegisterChallenge {
+    challenge: String,
+    bits: u32,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error("Can't reach FClient's server. Changes are kept and sent later.")]
@@ -135,8 +141,19 @@ impl Api {
         self.send(self.post("/api/auth/login").json(&body), None).await
     }
 
+    /// Signing up: the backend's challenge first (instead of a captcha, see [`crate::work`]), solved here, then the
+    /// account.
     pub async fn register(&self, username: &str, password: &str) -> Result<LoginResult, ApiError> {
-        let body = json!({ "username": username, "password": password, "remember": true });
+        let RegisterChallenge { challenge, bits } = self.send(self.post("/api/auth/register/challenge").json(&json!({})), None).await?;
+        let nonce = tokio::task::spawn_blocking({
+            let challenge = challenge.clone();
+            move || crate::work::solve(&challenge, bits)
+        })
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| ApiError::Http { status: 400, message: "The server asked for too much work to sign up. Try again later.".into() })?;
+        let body = json!({ "username": username, "password": password, "remember": true, "challenge": challenge, "nonce": nonce.to_string() });
         self.send(self.post("/api/auth/register").json(&body), None).await
     }
 

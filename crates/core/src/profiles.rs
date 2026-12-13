@@ -568,7 +568,7 @@ mod tests {
         export_zip(&e.dir, &p.id, &zip_path).unwrap();
         let names: Vec<String> = {
             let z = zip::ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
-            let mut n: Vec<String> = z.file_names().map(String::from).collect();
+            let mut n: Vec<String> = z.file_names().map(|name| name.unwrap().into_owned()).collect();
             n.sort();
             n
         };

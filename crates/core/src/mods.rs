@@ -696,8 +696,9 @@ pub fn install_reshade(app: &Path, source: &Path, backups: &Path) -> Result<ReSh
             message("That file can't be opened. Choose ReShade's setup .exe, ReShade64.dll, or a .zip with ReShade or shaders.")
         })?;
         for i in 0..archive.len() {
-            let Some(name) = archive.name_for_index(i) else { continue };
-            let Some(relative) = Path::new(name).components().all(|c| matches!(c, Component::Normal(_))).then(|| PathBuf::from(name)) else { continue };
+            let Some(Ok(name)) = archive.name_for_index(i) else { continue };
+            let name = name.into_owned();
+            let Some(relative) = Path::new(&name).components().all(|c| matches!(c, Component::Normal(_))).then(|| PathBuf::from(&name)) else { continue };
             if name.ends_with('/') {
                 continue;
             }

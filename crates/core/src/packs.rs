@@ -58,6 +58,10 @@ pub enum PackError {
     Blocked(String),
     #[error("The pack is too big (max {} GB, {} files).", MAX_BYTES / 1024 / 1024 / 1024, MAX_FILES)]
     TooBig,
+    #[error("This zip unpacks to far more than its own size (or more than it says), which real packs never do. FClient didn't open it.")]
+    Bomb,
+    #[error("There isn't enough free disk space: it needs about {0:.1} GB, plus some room to spare.")]
+    NoRoom(f64),
     #[error("There's no pack with that id.")]
     NotFound,
     #[error("Graphics mods are turned off. Turn them on first.")]
@@ -446,15 +450,43 @@ pub(crate) fn find_content_root(top: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Big zips that unpack to more than this many times their size aren't packs (game files hardly compress).
+const MAX_RATIO: u64 = 100;
+const RATIO_FROM_BYTES: u64 = 1024 * 1024 * 1024;
+/// Left free on the drive after unpacking, for Windows and FiveM.
+const ROOM_LEFT: u64 = 2 * 1024 * 1024 * 1024;
+
+fn looks_like_bomb(unpacked: u64, packed: u64) -> bool {
+    unpacked > RATIO_FROM_BYTES && unpacked / packed.max(1) > MAX_RATIO
+}
+
+/// Refuses when the drive holding `dir` can't take `bytes` more and still keep some room.
+fn check_room(dir: &Path, bytes: u64) -> Result<(), PackError> {
+    match crate::drives::free_space(dir) {
+        Some(free) if bytes.saturating_add(ROOM_LEFT) > free => Err(PackError::NoRoom(bytes as f64 / 1024f64.powi(3))),
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn extract_zip(source: &Path, staging: &Path) -> Result<(), PackError> {
     let mut archive = zip::ZipArchive::new(File::open(source)?)?;
     if archive.len() > MAX_FILES {
         return Err(PackError::TooBig);
     }
+    // What the zip says it unpacks to. Checked against the drive and the zip's own size before anything is written,
+    // and what's really written may not go past it (sizes can lie).
+    let limit = archive.decompressed_size().map_or(MAX_BYTES, |size| u64::try_from(size).unwrap_or(u64::MAX));
+    if limit > MAX_BYTES {
+        return Err(PackError::TooBig);
+    }
+    if looks_like_bomb(limit, source.metadata()?.len()) {
+        return Err(PackError::Bomb);
+    }
+    check_room(staging, limit)?;
     let mut total: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let name = entry.name().to_string();
+        let name = entry.name()?.to_string();
         let relative = entry.enclosed_name().ok_or_else(|| PackError::UnsafePath(name.clone()))?;
         if entry.is_dir() {
             continue;
@@ -463,11 +495,11 @@ pub(crate) fn extract_zip(source: &Path, staging: &Path) -> Result<(), PackError
         let target = staging.join(&relative);
         fs::create_dir_all(target.parent().expect("has a parent"))?;
         // The declared size can lie (zip bombs): count what's actually written.
-        let left = MAX_BYTES.saturating_sub(total);
+        let left = limit.saturating_sub(total);
         let written = io::copy(&mut (&mut entry).take(left + 1), &mut File::create(&target)?)?;
         total += written;
-        if total > MAX_BYTES {
-            return Err(PackError::TooBig);
+        if total > limit {
+            return Err(PackError::Bomb);
         }
     }
     Ok(())
@@ -478,14 +510,20 @@ fn copy_tree_checked(from: &Path, to: &Path) -> Result<(), PackError> {
     if files.len() > MAX_FILES {
         return Err(PackError::TooBig);
     }
+    // Everything is checked (names, size, room on the drive) before anything is copied.
     let mut total = 0;
-    for file in files {
+    for file in &files {
         let relative = file.strip_prefix(from).map_err(|_| PackError::UnsafePath(file.display().to_string()))?;
         check_file_name(relative)?;
         total += file.metadata()?.len();
         if total > MAX_BYTES {
             return Err(PackError::TooBig);
         }
+    }
+    fs::create_dir_all(to)?;
+    check_room(to, total)?;
+    for file in files {
+        let relative = file.strip_prefix(from).map_err(|_| PackError::UnsafePath(file.display().to_string()))?;
         let target = to.join(relative);
         fs::create_dir_all(target.parent().expect("has a parent"))?;
         fs::copy(&file, &target)?;
@@ -691,6 +729,16 @@ mod tests {
         assert!(!app.join("mods/other.rpf").exists());
         assert!(app.join("mods").read_dir().unwrap().next().is_none(), "nothing of the packs is left");
         assert_eq!(fs::read_to_string(app.join("citizen/common/data/visualsettings.dat")).unwrap(), "original");
+    }
+
+    #[test]
+    fn zip_bombs_and_full_drives_are_refused_up_front() {
+        assert!(!looks_like_bomb(500 * 1024 * 1024, 1024), "small packs aren't judged on their ratio");
+        assert!(!looks_like_bomb(8 * 1024 * 1024 * 1024, 3 * 1024 * 1024 * 1024), "a real texture pack");
+        assert!(looks_like_bomb(40 * 1024 * 1024 * 1024, 40 * 1024 * 1024));
+        let dir = tempfile::tempdir().unwrap();
+        assert!(check_room(dir.path(), 1024).is_ok());
+        assert!(matches!(check_room(dir.path(), u64::MAX / 2), Err(PackError::NoRoom(_))));
     }
 
     #[test]

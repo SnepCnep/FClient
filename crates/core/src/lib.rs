@@ -22,6 +22,7 @@ pub mod protocol;
 pub mod settings;
 pub mod store;
 pub mod sync;
+pub mod work;
 
 /// The HTTP client crate, so the app uses the same version.
 pub use reqwest;
