@@ -103,6 +103,53 @@ pub fn show_without_focus(window: isize, show: bool) {
     let _ = (window, show);
 }
 
+/// Whether a window is on screen right now, as Windows says (not what we last asked for: the widget and notifications
+/// are shown with [`show_without_focus`], so the window library's own idea of it is wrong for them).
+pub fn is_visible(window: isize) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        // SAFETY: a window handle of our own; false for one that no longer exists.
+        window != 0 && unsafe { IsWindowVisible(window as windows_sys::Win32::Foundation::HWND) } != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+/// Lets clicks go through a window to whatever is under it (the game), or not (to drag it). Done here rather than with
+/// the window library: any window setting changed there makes it also show or hide the window by its own record of
+/// whether it's visible, which hides a window shown with [`show_without_focus`] (or takes focus for it).
+pub fn set_click_through(window: isize, through: bool) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+        };
+        if window == 0 {
+            return;
+        }
+        let hwnd = window as windows_sys::Win32::Foundation::HWND;
+        // The same two styles the window library uses for "ignore the mouse".
+        let bits = WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        // SAFETY: a window handle of our own; Windows ignores one that no longer exists. Only the two styles change.
+        unsafe {
+            let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let wanted = if through { style | bits } else { style & !bits };
+            if wanted != style {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, wanted as i32);
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+                SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, through);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

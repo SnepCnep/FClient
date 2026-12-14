@@ -22,6 +22,8 @@ pub const WIDGET: &str = "overlay-widget";
 pub const TOAST: &str = "overlay-toast";
 const LABELS: [&str; 3] = [PANEL, WIDGET, TOAST];
 const TICK: Duration = Duration::from_millis(400);
+/// How long a notification's window may take to load before the notification is dropped.
+const TOAST_LOAD: Duration = Duration::from_secs(10);
 
 /// What the overlay is doing (kept with the rest of the app's state).
 #[derive(Default)]
@@ -262,11 +264,15 @@ fn show_toast(inner: &mut Inner, title: String, body: String, test: bool) {
     let rt = &mut inner.overlay;
     rt.next_toast += 1;
     rt.toast = Some(Toast { id: rt.next_toast, title, body, seconds });
-    rt.toast_until = Some(Instant::now() + Duration::from_secs(seconds.into()));
     rt.toast_test = test;
     rt.want.insert(TOAST);
+    // Its time runs while it's on screen: from now when one already shows (only the text changes), otherwise from when
+    // its window has rendered it (see `reconcile`); until then this only drops one whose window never got that far.
+    let shown = rt.shown.contains(TOAST);
+    let wait = if shown { Duration::ZERO } else { TOAST_LOAD };
+    rt.toast_until = Some(Instant::now() + Duration::from_secs(seconds.into()) + wait);
     // It shows once the window has rendered this one and says its size (not with the last one's text).
-    if !rt.shown.contains(TOAST) {
+    if !shown {
         rt.sizes.remove(TOAST);
     }
 }
@@ -310,7 +316,7 @@ pub fn move_widget(app: &AppHandle) {
         inner.overlay.want.insert(WIDGET);
     }
     if let Some(window) = ensure(app, WIDGET) {
-        let _ = window.set_ignore_cursor_events(false);
+        layout::set_click_through(hwnd(&window), false);
     }
     reconcile(app, WIDGET);
     emit_view(app);
@@ -333,7 +339,7 @@ pub fn move_done(app: &AppHandle) {
         }
     }
     if let Some(window) = window {
-        let _ = window.set_ignore_cursor_events(true);
+        layout::set_click_through(hwnd(&window), true);
     }
     tick(app);
     emit_view(app);
@@ -401,7 +407,8 @@ fn ensure(app: &AppHandle, label: &'static str) -> Option<WebviewWindow> {
         Ok(window) => {
             if label == WIDGET {
                 let moving = app.state::<Shared>().lock().overlay.moving;
-                let _ = window.set_ignore_cursor_events(!moving);
+                // Not with the window library's own setting: see `layout::set_click_through`.
+                layout::set_click_through(hwnd(&window), !moving);
             }
             Some(window)
         }
@@ -415,12 +422,17 @@ fn ensure(app: &AppHandle, label: &'static str) -> Option<WebviewWindow> {
 /// Shows or hides a window as wanted (once it has its size), placing it when it shows.
 fn reconcile(app: &AppHandle, label: &'static str) {
     let Some(window) = app.get_webview_window(label) else { return };
-    let (want, shown, sized) = {
+    let handle = hwnd(&window);
+    let (want, recorded, sized) = {
         let shared = app.state::<Shared>();
         let inner = shared.lock();
         let rt = &inner.overlay;
         (rt.want.contains(label), rt.shown.contains(label), rt.sizes.contains_key(label))
     };
+    // The widget and notifications are shown and hidden here, not by the window library, so Windows is asked whether
+    // they really are on screen: one that got hidden some other way shows again at the next look. The panel is the
+    // library's own.
+    let shown = if label == PANEL { recorded } else { layout::is_visible(handle) };
     if want && sized && !shown {
         if label != TOAST {
             place(app, &window, label);
@@ -429,16 +441,33 @@ fn reconcile(app: &AppHandle, label: &'static str) {
             let _ = window.show();
             let _ = window.set_focus();
         } else {
-            layout::show_without_focus(hwnd(&window), true);
+            layout::show_without_focus(handle, true);
         }
-        app.state::<Shared>().lock().overlay.shown.insert(label);
+        let shared = app.state::<Shared>();
+        let mut inner = shared.lock();
+        let rt = &mut inner.overlay;
+        rt.shown.insert(label);
+        if label == TOAST {
+            // Its time starts now that it's on screen, not while its window was still loading.
+            if let Some(seconds) = rt.toast.as_ref().map(|t| t.seconds) {
+                rt.toast_until = Some(Instant::now() + Duration::from_secs(seconds.into()));
+            }
+        }
     } else if !want && shown {
         if label == PANEL {
             let _ = window.hide();
         } else {
-            layout::show_without_focus(hwnd(&window), false);
+            layout::show_without_focus(handle, false);
         }
         app.state::<Shared>().lock().overlay.shown.remove(label);
+    } else if shown != recorded {
+        let shared = app.state::<Shared>();
+        let mut inner = shared.lock();
+        if shown {
+            inner.overlay.shown.insert(label);
+        } else {
+            inner.overlay.shown.remove(label);
+        }
     }
 }
 
