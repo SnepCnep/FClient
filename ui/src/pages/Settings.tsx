@@ -6,6 +6,7 @@ import { PageHead, Segmented, Toggle } from "../components/ui";
 import { api, getBridge } from "../lib/backend";
 import { useApp } from "../lib/context";
 import type { LocalSettings, Snapshot, SyncedSettings } from "../lib/types";
+import OverlaySection from "./OverlaySettings";
 
 const WEBSITE = "https://fclient.snepcnep.nl";
 const SOURCE = "https://github.com/SnepCnep/fclient";
@@ -150,6 +151,8 @@ export default function Settings({ snapshot }: { snapshot: Snapshot }) {
         <Toggle label={t.settings.notifyDisconnect} hint={t.settings.notifyDisconnectHint} checked={local.notifyDisconnect} onChange={(notifyDisconnect) => setLocal({ notifyDisconnect })} />
         <Toggle label={t.settings.discordStatus} hint={t.settings.discordStatusHint} checked={local.discordStatus && !shareOff} disabled={shareOff} onChange={(discordStatus) => setLocal({ discordStatus })} />
       </section>
+
+      <OverlaySection snapshot={snapshot} setLocal={setLocal} />
 
       <section className="settings-group">
         <h2 className="section-title">{t.settings.account}</h2>

@@ -4,7 +4,8 @@ import JoinButton from "../components/JoinButton";
 import { signInFromOffline } from "../components/Shell";
 import { Players, ServerArt, ServerIcon } from "../components/Server";
 import { Avatar, avatarUrl } from "../components/ui";
-import { getBridge } from "../lib/backend";
+import { toast, toastError } from "../components/Toast";
+import { api, getBridge } from "../lib/backend";
 import { useApp } from "../lib/context";
 import { ago, duration, timer, weekday } from "../lib/format";
 import { useServerStatus } from "../lib/status";
@@ -111,6 +112,14 @@ function Hero({ snapshot, server, status, total }: { snapshot: Snapshot; server?
   const playing = snapshot.fivem.game;
   const name = playing ? (snapshot.playing?.serverName ?? server?.name ?? t.live.playing) : server?.name;
 
+  async function lastShortcut() {
+    try {
+      toast(t.servers.onDesktop(await api.createShortcut(null, "desktop", t.hero.lastShortcutName)));
+    } catch (err) {
+      toastError(err);
+    }
+  }
+
   if (!playing && !server) {
     return (
       <ServerArt name="FClient" className="hero hero-find">
@@ -147,6 +156,7 @@ function Hero({ snapshot, server, status, total }: { snapshot: Snapshot; server?
             <div className="hero-actions">
               <JoinButton serverId={server.id} large />
               <button type="button" className="btn btn-glass btn-lg" onClick={() => go("browse")}><Icon name="compass" size={16} />{t.hero.browse}</button>
+              <button type="button" className="btn btn-glass btn-lg btn-icon" title={t.hero.lastShortcut} aria-label={t.hero.lastShortcut} onClick={() => void lastShortcut()}><Icon name="link" size={16} /></button>
             </div>
           )}
         </div>

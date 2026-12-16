@@ -102,6 +102,7 @@ impl Shared {
                 quitting: false,
                 update: None,
                 next_update_check: Instant::now(),
+                overlay: Default::default(),
             }),
             api: Api::new(&api_url(), VERSION),
             http: fclient_core::cfx::client(),
@@ -165,6 +166,8 @@ pub struct Inner {
     /// A newer FClient on GitHub, if one was found.
     pub update: Option<fclient_core::update::Update>,
     pub next_update_check: Instant,
+    /// The in-game overlay's windows, shortcut and notifications.
+    pub overlay: crate::overlay::Runtime,
 }
 
 impl Inner {
@@ -337,7 +340,20 @@ impl Inner {
             reconnect: self.reconnect.clone(),
             queue: self.queue.clone(),
             update: self.update.clone(),
+            overlay: OverlayStatus { hotkey_ok: self.overlay.hotkey_ok },
         }
+    }
+
+    /// The saved server played most recently: what the "join last server" shortcut joins.
+    pub fn last_played_server(&self) -> Option<Uuid> {
+        let account = self.account()?;
+        let view = account.playtime_view(Local::now().date_naive());
+        view.totals
+            .iter()
+            .filter_map(|t| Some((t.server_id?, t.last_played_at?)))
+            .filter(|(id, _)| account.servers.iter().any(|s| s.id == *id && !s.removed))
+            .max_by_key(|(_, at)| *at)
+            .map(|(id, _)| id)
     }
 
     /// Pinned servers first, then the most recently played: what the tray offers to join (6 at most).
@@ -421,6 +437,14 @@ pub struct Snapshot {
     pub queue: Vec<QueueWatch>,
     /// A newer FClient (shown with a link to its release page).
     pub update: Option<fclient_core::update::Update>,
+    pub overlay: OverlayStatus,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayStatus {
+    /// Windows took the overlay's shortcut (another app can already own the same keys).
+    pub hotkey_ok: bool,
 }
 
 #[derive(Clone, Serialize)]

@@ -10,6 +10,7 @@ mod cmd_tools;
 mod commands;
 mod discord;
 mod engine;
+mod overlay;
 mod secrets;
 mod state;
 mod tray;
@@ -17,8 +18,22 @@ mod tray;
 use state::Shared;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
-/// `--join <address>` (server shortcuts) and `--background` (start with Windows).
+/// `--join <address>` and `--join-last` (shortcuts) and `--background` (start with Windows).
 fn handle_args(app: &AppHandle, args: &[String]) {
+    if args.iter().any(|a| a == fclient_core::shortcuts::JOIN_LAST) {
+        // The server played last; with none (nothing played yet, or signed out) the window opens instead.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let id = app.state::<Shared>().lock().last_played_server();
+            match id {
+                Some(id) => {
+                    let _ = commands::join_server(&app, id, false).await;
+                }
+                None => commands::show_window(&app),
+            }
+        });
+        return;
+    }
     if let Some(i) = args.iter().position(|a| a == "--join") {
         // Only a real server address is saved and joined. Anything on this PC can start FClient with arguments,
         // so this never closes a running FiveM (the in-app Join button can).
@@ -35,12 +50,25 @@ fn handle_args(app: &AppHandle, args: &[String]) {
     }
 }
 
+/// "Start FClient with Windows" shows what Windows will really do: the installer's checkbox and Task Manager's startup
+/// list change the same entry as the setting.
+fn sync_start_with_windows(app: &AppHandle) {
+    use tauri_plugin_autostart::ManagerExt;
+    let Ok(on) = app.autolaunch().is_enabled() else { return };
+    let shared = app.state::<Shared>();
+    let mut inner = shared.lock();
+    if inner.local.start_with_windows != on {
+        inner.local.start_with_windows = on;
+        inner.save_local();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             handle_args(app, &args);
-            if !args.iter().any(|a| a == "--join") {
+            if !args.iter().any(|a| a == "--join" || a == fclient_core::shortcuts::JOIN_LAST) {
                 commands::show_window(app);
             }
         }))
@@ -48,8 +76,21 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--background"])))
+        // The overlay's shortcut: a Windows hotkey (RegisterHotKey), not a keyboard hook.
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        overlay::shortcut_pressed(app);
+                    }
+                })
+                .build(),
+        )
         .setup(|app| {
             app.manage(Shared::new(fclient_core::store::data_dir()));
+            sync_start_with_windows(app.handle());
+            overlay::apply(app.handle());
+            overlay::start(app.handle().clone());
             engine::restore(app.handle());
             tray::create(app.handle())?;
             engine::start(app.handle().clone());
@@ -61,9 +102,24 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::Destroyed = event {
-                let shared = window.app_handle().state::<Shared>();
-                shared.lock().window_visible = false;
+            let app = window.app_handle();
+            match (window.label(), event) {
+                ("main", WindowEvent::Destroyed) => {
+                    let close_to_tray = {
+                        let shared = app.state::<Shared>();
+                        let mut inner = shared.lock();
+                        inner.window_visible = false;
+                        inner.local.close_to_tray
+                    };
+                    // Quit now when that's the setting, also while the overlay's windows are still open.
+                    if !close_to_tray {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move { engine::quit(&app).await });
+                    }
+                }
+                (overlay::PANEL, WindowEvent::Focused(false)) => overlay::panel_blurred(app),
+                (label, WindowEvent::Destroyed) => overlay::destroyed(app, label),
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -81,6 +137,7 @@ pub fn run() {
             commands::server_status,
             commands::add_server,
             commands::update_server,
+            commands::create_shortcut,
             commands::set_server_edition,
             commands::set_settings,
             commands::search_folders,
@@ -103,6 +160,15 @@ pub fn run() {
             commands::set_server_pack,
             commands::pack_preview,
             commands::quit,
+            commands::overlay_view,
+            commands::overlay_fit,
+            commands::overlay_close_panel,
+            commands::overlay_open_app,
+            commands::overlay_move_widget,
+            commands::overlay_move_done,
+            commands::overlay_reset_positions,
+            commands::overlay_test_toast,
+            commands::overlay_dismiss_toast,
             cmd_browse::browse_servers,
             cmd_tools::tools_cache,
             cmd_tools::tools_clean,

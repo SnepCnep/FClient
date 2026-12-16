@@ -42,9 +42,12 @@ pub fn get_state(shared: State<Shared>) -> Snapshot {
     shared.lock().snapshot()
 }
 
-/// The UI reports whether the window is visible (it polls friends only then).
+/// The UI reports whether the window is visible (it polls friends only then). Only the main window counts.
 #[tauri::command]
-pub fn set_window_visible(app: AppHandle, shared: State<Shared>, visible: bool) {
+pub fn set_window_visible(app: AppHandle, window: tauri::WebviewWindow, shared: State<Shared>, visible: bool) {
+    if window.label() != "main" {
+        return;
+    }
     let mut inner = shared.lock();
     if visible && !inner.window_visible {
         inner.scheduler.trigger(Reason::Open, Instant::now());
@@ -114,6 +117,8 @@ pub async fn login_discord(app: AppHandle, shared: State<'_, Shared>, bring_offl
         DiscordPoll::Done(result) => {
             engine::sign_in(&app, result.token, result.user, bring_offline.unwrap_or(false));
             engine::emit(&app);
+            // Back from the browser: FClient in front, over the tab that says so (and closes itself when it may).
+            show_window(&app);
             Ok(shared.lock().snapshot())
         }
         DiscordPoll::Pending => Err("The Discord sign-in didn't finish. Try again.".into()),
@@ -457,6 +462,64 @@ pub fn update_server(app: AppHandle, shared: State<Shared>, id: Uuid, patch: Ser
     Ok(())
 }
 
+/// A Windows shortcut (`place`: "desktop" or "startMenu") that joins a saved server through FClient, with the server's
+/// logo as its icon when it has one; without `server_id`, one that joins the server played last, named `name`.
+/// Returns the shortcut's name.
+#[tauri::command]
+pub async fn create_shortcut(shared: State<'_, Shared>, server_id: Option<Uuid>, place: String, name: String) -> Result<String> {
+    use fclient_core::shortcuts::{self, Place};
+    let place = match place.as_str() {
+        "desktop" => Place::Desktop,
+        "startMenu" => Place::StartMenu,
+        _ => return Err("Unknown place for a shortcut.".into()),
+    };
+    let (title, arguments, description, icon) = match server_id {
+        Some(id) => {
+            let (server, data_dir) = {
+                let inner = shared.lock();
+                let server = inner.account().and_then(|a| a.server(id)).filter(|s| !s.removed).cloned();
+                (server.ok_or("That server isn't in your list.")?, inner.data_dir.clone())
+            };
+            let icon = server_icon(&shared.http, &data_dir, server.id, &server.address).await;
+            (server.name.clone(), shortcuts::join_arguments(&server.address), format!("Join {} with FClient", server.name), icon)
+        }
+        None => (name, shortcuts::JOIN_LAST.to_string(), "Join the server you played last with FClient".to_string(), None),
+    };
+    let exe = std::env::current_exe().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || -> std::io::Result<String> {
+        let folder = shortcuts::folder(place)?;
+        let path = shortcuts::free_path(&folder, &title, |existing| shortcuts::is_same(existing, &exe, &arguments));
+        shortcuts::create(&path, &exe, &arguments, &description, icon.as_deref())?;
+        Ok(path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(title))
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| format!("Couldn't make the shortcut: {e}"))
+}
+
+/// The server's logo from its Cfx.re listing as an .ico in FClient's data folder (None for servers without a listing
+/// or logo, or a logo that isn't a small PNG or WebP: the shortcut then shows FClient's icon).
+async fn server_icon(http: &fclient_core::reqwest::Client, data_dir: &Path, id: Uuid, address: &str) -> Option<PathBuf> {
+    const MAX_BYTES: usize = 512 * 1024;
+    fclient_core::address::join_code_of(address)?;
+    // Only ever an address on Cfx.re's image host: cfx::status keeps no other.
+    let url = cfx::status(http, address).await.icon_url?;
+    let mut response = http.get(&url).send().await.ok()?.error_for_status().ok()?;
+    let mut image = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if image.len() + chunk.len() > MAX_BYTES {
+            return None;
+        }
+        image.extend_from_slice(&chunk);
+    }
+    let ico = fclient_core::shortcuts::icon_from_image(&image)?;
+    let dir = data_dir.join("shortcut-icons");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{id}.ico"));
+    std::fs::write(&path, ico).ok()?;
+    Some(path)
+}
+
 /// Says which client a server is for (FClient learns it by itself when you join from FiveM's own list).
 #[tauri::command]
 pub fn set_server_edition(app: AppHandle, shared: State<Shared>, id: Uuid, edition: Edition) -> Result<()> {
@@ -503,10 +566,11 @@ pub fn set_settings(app: AppHandle, shared: State<Shared>, settings: SyncedSetti
     }
     // Using FClient with or without an account isn't a setting the settings page changes.
     let offline = inner.local.offline;
-    inner.local = LocalSettings { offline, ..local };
+    inner.local = LocalSettings { offline, overlay: local.overlay.clone().sanitized(), ..local };
     inner.save_local();
     let start_with_windows = inner.local.start_with_windows;
     drop(inner);
+    crate::overlay::apply(&app);
     if folder_changed {
         engine::redetect(&app);
     }
@@ -712,6 +776,62 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// What the overlay's windows show besides the snapshot (they also get it as the "overlay" event).
+#[tauri::command]
+pub fn overlay_view(shared: State<Shared>) -> crate::overlay::View {
+    crate::overlay::view(&shared.lock())
+}
+
+/// An overlay window's content size (logical pixels): the window gets that size, and shows if it should.
+#[tauri::command]
+pub async fn overlay_fit(app: AppHandle, window: tauri::WebviewWindow, width: f64, height: f64) {
+    crate::overlay::fit(&app, window.label(), width, height);
+}
+
+/// Closes the overlay's panel and gives focus back to the game (Esc, the close button, after Join).
+#[tauri::command]
+pub async fn overlay_close_panel(app: AppHandle) {
+    crate::overlay::close_panel(&app, true);
+}
+
+/// The panel's "Open FClient".
+#[tauri::command]
+pub async fn overlay_open_app(app: AppHandle) {
+    crate::overlay::close_panel(&app, false);
+    show_window(&app);
+}
+
+/// Shows the widget so it can be dragged into place (the settings' and the panel's "Move widget").
+#[tauri::command]
+pub async fn overlay_move_widget(app: AppHandle) {
+    crate::overlay::close_panel(&app, false);
+    crate::overlay::move_widget(&app);
+}
+
+/// The widget's "Done": remembers where it is.
+#[tauri::command]
+pub async fn overlay_move_done(app: AppHandle) {
+    crate::overlay::move_done(&app);
+}
+
+#[tauri::command]
+pub async fn overlay_reset_positions(app: AppHandle) {
+    crate::overlay::reset_positions(&app);
+}
+
+/// A test notification from the settings, in the language the window shows.
+#[tauri::command]
+pub async fn overlay_test_toast(app: AppHandle, title: String, body: String) {
+    let cut = |text: String, max: usize| text.chars().take(max).collect::<String>();
+    crate::overlay::test_toast(&app, cut(title, 120), cut(body, 300));
+}
+
+/// A notification over the game was clicked away.
+#[tauri::command]
+pub async fn overlay_dismiss_toast(app: AppHandle) {
+    crate::overlay::dismiss_toast(&app);
 }
 
 /// Quits the app (tray "Quit" and the UI's menu).

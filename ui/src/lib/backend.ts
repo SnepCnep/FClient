@@ -12,6 +12,7 @@ import type {
   FriendRequestResult,
   LocalSettings,
   ModInstalled,
+  OverlayView,
   ModsState,
   Pack,
   PacksState,
@@ -31,7 +32,9 @@ export interface Bridge {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
   /** Fresh snapshots pushed by the engine (the "state" event). Returns an unsubscribe. */
   onState(listener: (snapshot: Snapshot) => void): Promise<() => void>;
-  window: { minimize(): Promise<void>; toggleMaximize(): Promise<void>; close(): Promise<void> };
+  /** The overlay's own view, pushed when it changes (the "overlay" event). */
+  onOverlay(listener: (view: OverlayView) => void): Promise<() => void>;
+  window: { minimize(): Promise<void>; toggleMaximize(): Promise<void>; close(): Promise<void>; startDragging(): Promise<void> };
   pickPath(options: { directory?: boolean; extensions?: string[]; title: string }): Promise<string | null>;
   pickSavePath(options: { defaultName: string; title: string }): Promise<string | null>;
   openUrl(url: string): Promise<void>;
@@ -75,12 +78,25 @@ export const api = {
 
   addServer: (address: string, name?: string, edition?: Edition) => call<string>("add_server", { address, name: name ?? null, edition: edition ?? null }),
   updateServer: (id: string, patch: { name?: string; isPinned?: boolean; removed?: boolean }) => call<void>("update_server", { id, patch }),
+  /** A Windows shortcut that joins the server (or, without one, the server played last). Returns its name. */
+  createShortcut: (serverId: string | null, place: "desktop" | "startMenu", name: string) => call<string>("create_shortcut", { serverId, place, name }),
   setServerEdition: (id: string, edition: Edition) => call<void>("set_server_edition", { id, edition }),
   setSettings: (settings: SyncedSettings, local: LocalSettings) => call<void>("set_settings", { settings, local }),
   searchFolders: () => call<Snapshot>("search_folders"),
   queueWatch: (address: string, name: string) => call<void>("queue_watch", { address, name }),
   queueUnwatch: (address: string) => call<void>("queue_unwatch", { address }),
   cancelReconnect: () => call<void>("cancel_reconnect"),
+
+  overlayView: () => call<OverlayView>("overlay_view"),
+  /** An overlay window's content size: the window gets exactly that. */
+  overlayFit: (width: number, height: number) => call<void>("overlay_fit", { width, height }),
+  overlayClosePanel: () => call<void>("overlay_close_panel"),
+  overlayOpenApp: () => call<void>("overlay_open_app"),
+  overlayMoveWidget: () => call<void>("overlay_move_widget"),
+  overlayMoveDone: () => call<void>("overlay_move_done"),
+  overlayResetPositions: () => call<void>("overlay_reset_positions"),
+  overlayTestToast: (title: string, body: string) => call<void>("overlay_test_toast", { title, body }),
+  overlayDismissToast: () => call<void>("overlay_dismiss_toast"),
 
   friendRequest: (query: string) => call<FriendRequestResult>("friend_request", { query }),
   acceptRequest: (id: string) => call<void>("accept_request", { id }),

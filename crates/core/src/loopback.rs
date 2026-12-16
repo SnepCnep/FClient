@@ -70,8 +70,8 @@ async fn handle(mut stream: TcpStream, state: &str) -> Option<Callback> {
     let request = tokio::time::timeout(CONNECTION_TIME, read_request(&mut stream)).await.ok()?.ok()?;
     let callback = parse(&request, state);
     let (status, body) = match &callback {
-        Some(Callback::Code(_)) => ("200 OK", page("Signed in", "You can close this tab and go back to FClient.")),
-        Some(Callback::Failed) => ("200 OK", page("That didn't work", "Go back to FClient to see why.")),
+        Some(Callback::Code(_)) => ("200 OK", page("Signed in", "Going back to FClient…", true)),
+        Some(Callback::Failed) => ("200 OK", page("That didn't work", "Go back to FClient to see why.", false)),
         None => ("404 Not Found", String::new()),
     };
     let _ = tokio::time::timeout(CONNECTION_TIME, respond(&mut stream, status, &body)).await;
@@ -118,10 +118,17 @@ fn parse(request: &str, state: &str) -> Option<Callback> {
     }
 }
 
-/// A small page in FClient's colours. Only fixed text goes in.
-fn page(title: &str, text: &str) -> String {
+/// A small page in FClient's colours. Only fixed text goes in. With `close` the tab closes itself after a moment;
+/// browsers only allow that for some tabs (not after you clicked through Discord's page, in most), so when it's still
+/// open the text says it can be closed. FClient comes to the front meanwhile.
+fn page(title: &str, text: &str, close: bool) -> String {
+    let script = if close {
+        "<script>setTimeout(function(){window.close();setTimeout(function(){document.getElementById('t').textContent='You can close this tab now.'},400)},900)</script>"
+    } else {
+        ""
+    };
     format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>{title}</title><style>body{{font-family:system-ui,sans-serif;background:#0d0f14;color:#eceef2;display:grid;place-items:center;height:100vh;margin:0}}main{{background:#161a22;border:1px solid #252a35;border-radius:14px;padding:32px 40px;max-width:420px;text-align:center}}h1{{font-size:20px;margin:0 0 8px}}p{{color:#8a91a0;margin:0}}</style><main><h1>{title}</h1><p>{text}</p></main>"
+        "<!doctype html><meta charset=\"utf-8\"><title>{title}</title><style>body{{font-family:system-ui,sans-serif;background:#0d0f14;color:#eceef2;display:grid;place-items:center;height:100vh;margin:0}}main{{background:#161a22;border:1px solid #252a35;border-radius:14px;padding:32px 40px;max-width:420px;text-align:center}}h1{{font-size:20px;margin:0 0 8px}}p{{color:#8a91a0;margin:0}}</style><main><h1>{title}</h1><p id=\"t\">{text}</p></main>{script}"
     )
 }
 

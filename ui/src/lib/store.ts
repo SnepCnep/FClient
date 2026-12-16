@@ -19,6 +19,8 @@ function start() {
   started = true;
   void getBridge().then((bridge) => bridge.onState(set));
   void api.getState().then(set);
+  // The overlay's windows aren't "the window" (they show over the game while the app's window may be closed).
+  if (location.hash.startsWith("#overlay=")) return;
   // The engine only refreshes friends while the window shows (and once a minute otherwise).
   const visible = () => void api.setWindowVisible(document.visibilityState === "visible").catch(() => undefined);
   document.addEventListener("visibilitychange", visible);
